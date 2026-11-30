@@ -194,7 +194,7 @@ export async function persistIndicatorSnapshots({ config = null, settings = null
 // POST /api/schedule/sweep — the proactive mode (spec 3.1 mode B).
 // Persists snapshots for the FULL computed set (health and audit need them),
 // then applies the caller's filters for the response.
-export async function runScheduleSweep({ projectId, asOf: asOfInput = null, filters = {}, config = null, settings: settingsInput = null, persist = true, runId = null, emit = null } = {}) {
+export async function runScheduleSweep({ projectId, asOf: asOfInput = null, filters = {}, config = null, settings: settingsInput = null, persist = true, runId = null, emit = null, findDistinctComparison = false } = {}) {
   if (!projectId) throw new Error("runScheduleSweep: projectId is required");
   const cfg = config || getConfig();
   const settings = settingsInput || scheduleSettings();
@@ -252,7 +252,8 @@ export async function runScheduleSweep({ projectId, asOf: asOfInput = null, filt
     config: cfg,
     projectId,
     engineProjectId: projectContext.scheduleProjectId,
-    settings
+    settings,
+    findDistinctComparison
   });
   inputs.warnings.unshift(...preflightWarnings);
   step("schedule_source", "Schedule source loaded", {
@@ -424,27 +425,34 @@ function alertRowFromIndicator(indicator, candidate, { asOf, snapshotId, baselin
 
 // Pure decision core — fully unit-testable. Given the engine's indicators and
 // the currently open alerts, returns exactly what to insert, patch, and close.
-export function planScheduleAlerts({ indicators = [], existingAlerts = [], isBootstrap = false, asOf, snapshotIds = {}, thresholds = null, policy: policyInput = null }) {
+export function planScheduleAlerts({ indicators = [], existingAlerts = [], hasComparisonVersion = true, asOf, snapshotIds = {}, thresholds = null, policy: policyInput = null }) {
+  const stats = { candidates: 0, suppressedLowConfidence: 0, missingSnapshotId: 0 };
+  if (!hasComparisonVersion) {
+    const resolves = existingAlerts.filter((alert) => !alert.baselined).map((alert) => ({
+      id: alert.id,
+      patch: {
+        lifecycle_status: "resolved",
+        baselined: true,
+        resolved_at: asOf,
+        last_evaluated_at: asOf,
+        resolution: "קיים רק לוח זמנים בסיסי ללא גרסה להשוואה"
+      }
+    }));
+    return { creates: [], updates: [], resolves, stats };
+  }
+
   const policy = { ...DEFAULT_ALERT_POLICY, ...(policyInput || {}) };
   const minRank = CONFIDENCE_RANK[policy.minConfidenceLevel] ?? 1;
   const existingByKey = new Map(existingAlerts.map((alert) => [`${alert.activity_key}|${alert.alert_type}`, alert]));
   const creates = [];
   const updates = [];
   const resolves = [];
-  const stats = { candidates: 0, suppressedLowConfidence: 0, missingSnapshotId: 0 };
   const matchedIds = new Set();
-  let worst = null;
 
   for (const indicator of indicators) {
     const candidate = deriveAlert(indicator, thresholds);
     if (!candidate) continue;
     stats.candidates += 1;
-    if (!worst
-      || candidate.severityLevel > worst.candidate.severityLevel
-      || (candidate.severityLevel === worst.candidate.severityLevel
-        && (indicator.lateness.daysLate ?? 0) > (worst.indicator.lateness.daysLate ?? 0))) {
-      worst = { indicator, candidate };
-    }
     const existing = existingByKey.get(`${alertActivityKey(indicator)}|${candidate.alertType}`);
     if (existing) matchedIds.add(existing.id);
 
@@ -457,11 +465,6 @@ export function planScheduleAlerts({ indicators = [], existingAlerts = [], isBoo
     }
     const passesGate = (CONFIDENCE_RANK[indicator.confidence.level] ?? 0) >= minRank;
 
-    if (isBootstrap) {
-      // 3.6א: the first run creates suppressed placeholders, never a flood.
-      creates.push(alertRowFromIndicator(indicator, candidate, { asOf, snapshotId, baselined: true }));
-      continue;
-    }
     if (!existing) {
       if (!passesGate) {
         stats.suppressedLowConfidence += 1;
@@ -537,29 +540,7 @@ export function planScheduleAlerts({ indicators = [], existingAlerts = [], isBoo
     });
   }
 
-  const summaryCreate = isBootstrap && creates.length && worst
-    ? {
-      project_id: worst.indicator.projectId,
-      activity_key: BOOTSTRAP_SUMMARY_KEY,
-      alert_type: "schedule_breach",
-      severity_level: worst.candidate.severityLevel,
-      days_late: worst.indicator.lateness.daysLate,
-      days_remaining: null,
-      working_days_late: worst.indicator.lateness.workingDaysLate,
-      working_days_remaining: null,
-      indicator_snapshot_id: snapshotIds[subjectKeyOf(worst.indicator)],
-      title: `אתחול היסטורי: ${creates.length} חריגות קיימות בלוח`,
-      description: `ההרצה הראשונה של מנוע לוחות הזמנים זיהתה ${creates.length} פעילויות חורגות. כולן סומנו baselined ולא ייצרו התראות נפרדות; התראה תיפתח רק לחריגה שתחמיר מהותית מנקודה זו. החריגה הגדולה ביותר: ${worst.indicator.subject.name} (${worst.indicator.lateness.daysLate} ימים).`,
-      occurrence_group_id: `schedule:${BOOTSTRAP_SUMMARY_KEY}`,
-      lifecycle_status: "open",
-      baselined: false,
-      materiality_bucket: worst.candidate.severityLevel,
-      first_detected_at: asOf,
-      last_evaluated_at: asOf
-    }
-    : null;
-
-  return { creates, updates, resolves, summaryCreate, stats };
+  return { creates, updates, resolves, stats };
 }
 
 // The daily scan (spec 4.5 trigger 1): sweep → persist snapshots → plan →
@@ -573,7 +554,7 @@ export async function runScheduleAlertScan({ projectId, asOf: asOfInput = null, 
 
   const sweepResult = await runScheduleSweep({
     projectId, asOf: asOfInput, config: cfg, settings,
-    persist: true, filters: { excludeCompleted: false }, runId, emit
+    persist: true, filters: { excludeCompleted: false }, runId, emit, findDistinctComparison: true
   });
   const scheduleProjectId = sweepResult.scheduleProjectId || projectId;
   if (!sweepResult.persistOutcome?.persisted) {
@@ -589,36 +570,29 @@ export async function runScheduleAlertScan({ projectId, asOf: asOfInput = null, 
     config: cfg, settings,
     path: `/rest/v1/${table}?select=*&project_id=eq.${encodeURIComponent(scheduleProjectId)}&lifecycle_status=in.(open,updated)`
   });
-  const anyRow = existingAlerts.length
-    ? existingAlerts
-    : await scheduleDataRequest({
-      config: cfg, settings,
-      path: `/rest/v1/${table}?select=id&project_id=eq.${encodeURIComponent(scheduleProjectId)}&limit=1`
-    });
-  const isBootstrap = !anyRow.length;
+  const hasComparisonVersion = sweepResult.scheduleMeta.hasComparisonVersion === true;
 
   const plan = planScheduleAlerts({
     indicators: sweepResult.indicators,
-    existingAlerts,
-    isBootstrap,
+    existingAlerts: sweepResult.scheduleMeta.sourceVersionId ? existingAlerts : [],
+    hasComparisonVersion,
     asOf: sweepResult.asOf,
     snapshotIds: sweepResult.persistOutcome.idsBySubject,
     thresholds: settings.thresholds,
     policy: settings.alertPolicy ?? null
   });
 
-  const allCreates = [...(plan.summaryCreate ? [plan.summaryCreate] : []), ...plan.creates];
-  if (allCreates.length) {
+  if (plan.creates.length) {
     await scheduleDataRequest({
       config: cfg, settings,
       path: `/rest/v1/${table}`,
-      options: { method: "POST", body: allCreates, headers: { Prefer: "return=minimal" } }
+      options: { method: "POST", body: plan.creates, headers: { Prefer: "return=minimal" } }
     });
   }
   for (const change of [...plan.updates, ...plan.resolves]) {
     await scheduleDataRequest({
       config: cfg, settings,
-      path: `/rest/v1/${table}?id=eq.${encodeURIComponent(change.id)}`,
+      path: `/rest/v1/${table}?id=eq.${encodeURIComponent(change.id)}&project_id=eq.${encodeURIComponent(scheduleProjectId)}&lifecycle_status=in.(open,updated)`,
       options: { method: "PATCH", body: change.patch, headers: { Prefer: "return=minimal" } }
     });
   }
@@ -628,9 +602,9 @@ export async function runScheduleAlertScan({ projectId, asOf: asOfInput = null, 
     projectId,
     asOf: sweepResult.asOf,
     calculatedAt: sweepResult.calculatedAt,
-    isBootstrap,
-    created: allCreates.length,
-    baselined: plan.creates.filter((row) => row.baselined).length,
+    isBootstrap: !hasComparisonVersion,
+    created: plan.creates.length,
+    baselined: 0,
     updated: plan.updates.length,
     resolved: plan.resolves.length,
     stats: plan.stats,

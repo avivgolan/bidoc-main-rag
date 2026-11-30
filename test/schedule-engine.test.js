@@ -2593,18 +2593,27 @@ function freshIndicator(taskOverrides = {}, indicatorOverrides = {}) {
   return ind;
 }
 
-test("schedule alerts: bootstrap creates suppressed placeholders plus one visible summary", () => {
-  const a = freshIndicator();
-  const b = freshIndicator({ activityKey: "gantt:f:2", stableKey: 2, name: "משימה ב", plannedFinish: "2026-06-01" });
-  const snapshotIds = { [subjectKeyOf(a)]: "snap-a", [subjectKeyOf(b)]: "snap-b" };
-  const plan = planScheduleAlerts({ indicators: [a, b], existingAlerts: [], isBootstrap: true, asOf: AS_OF, snapshotIds });
-  assert.equal(plan.creates.length, 2);
-  assert.ok(plan.creates.every((row) => row.baselined === true)); // 3.6א — no flood
-  assert.ok(plan.summaryCreate);
-  assert.equal(plan.summaryCreate.activity_key, BOOTSTRAP_SUMMARY_KEY);
-  assert.match(plan.summaryCreate.title, /2 חריגות/);
-  assert.equal(plan.summaryCreate.indicator_snapshot_id, "snap-b"); // worst breach's snapshot
-  assert.equal(plan.updates.length + plan.resolves.length, 0);
+test("schedule alerts: the baseline stays silent and retires alerts from the old behavior", () => {
+  const late = freshIndicator();
+  const upcoming = freshIndicator({ activityKey: "gantt:f:2", stableKey: 2, plannedFinish: "2026-08-06" });
+  const inputs = { indicators: [late, upcoming], asOf: AS_OF, snapshotIds: {
+    [subjectKeyOf(late)]: "snap-a", [subjectKeyOf(upcoming)]: "snap-b"
+  } };
+  const first = planScheduleAlerts({ ...inputs, hasComparisonVersion: false });
+  assert.deepEqual(first.creates, []);
+  assert.deepEqual(first.resolves, []);
+  const rescan = planScheduleAlerts({ ...inputs, hasComparisonVersion: false, existingAlerts: [
+    { id: "summary", activity_key: BOOTSTRAP_SUMMARY_KEY, baselined: false },
+    { id: "reminder", activity_key: upcoming.subject.activityKey, alert_type: "schedule_approaching", baselined: false },
+    { id: "hidden", activity_key: late.subject.activityKey, alert_type: "schedule_breach", baselined: true }
+  ] });
+  assert.deepEqual(rescan.creates, []);
+  assert.deepEqual(rescan.updates, []);
+  assert.deepEqual(rescan.resolves.map(({ id }) => id), ["summary", "reminder"]);
+  assert.ok(rescan.resolves.every(({ patch }) => patch.lifecycle_status === "resolved" && patch.baselined));
+  const compared = planScheduleAlerts({ ...inputs, hasComparisonVersion: true });
+  assert.deepEqual(compared.creates.map(({ alert_type }) => alert_type), ["schedule_breach", "schedule_approaching"]);
+  assert.ok(compared.creates.every(({ baselined }) => !baselined));
 });
 
 test("schedule alerts: steady state creates only gated, snapshot-backed alerts", () => {
@@ -2612,13 +2621,12 @@ test("schedule alerts: steady state creates only gated, snapshot-backed alerts",
   const lowConf = { ...freshIndicator({ activityKey: "gantt:f:3", stableKey: 3 }), confidence: { score: 0.4, level: "low", factors: [] } };
   const noSnapshot = freshIndicator({ activityKey: "gantt:f:4", stableKey: 4 });
   const snapshotIds = { [subjectKeyOf(good)]: "snap-1", [subjectKeyOf(lowConf)]: "snap-3" };
-  const plan = planScheduleAlerts({ indicators: [good, lowConf, noSnapshot], existingAlerts: [], isBootstrap: false, asOf: AS_OF, snapshotIds });
+  const plan = planScheduleAlerts({ indicators: [good, lowConf, noSnapshot], existingAlerts: [], asOf: AS_OF, snapshotIds });
   assert.equal(plan.creates.length, 1); // only the confident, snapshot-backed one
   assert.equal(plan.creates[0].baselined, false);
   assert.equal(plan.creates[0].occurrence_group_id, "schedule:gantt:f:1"); // 3.6ב
   assert.equal(plan.stats.suppressedLowConfidence, 1); // 3.3 rule 3
   assert.equal(plan.stats.missingSnapshotId, 1);       // criterion 15
-  assert.equal(plan.summaryCreate, null);
 });
 
 test("schedule alerts: a persisting breach refreshes; a worsening one reopens", () => {
@@ -2628,7 +2636,7 @@ test("schedule alerts: a persisting breach refreshes; a worsening one reopens", 
   const base = { id: "al-1", activity_key: key, alert_type: "schedule_breach", baselined: false, lifecycle_status: "open" };
   // Same severity, small growth -> refresh only, lifecycle untouched (3.6ב).
   const steady = planScheduleAlerts({
-    indicators: [ind], isBootstrap: false, asOf: AS_OF, snapshotIds,
+    indicators: [ind], asOf: AS_OF, snapshotIds,
     existingAlerts: [{ ...base, materiality_bucket: 4, working_days_late: (ind.lateness.workingDaysLate ?? 0) - 2 }]
   });
   assert.equal(steady.updates.length, 1);
@@ -2636,20 +2644,20 @@ test("schedule alerts: a persisting breach refreshes; a worsening one reopens", 
   assert.equal(steady.updates[0].patch.lifecycle_status, undefined);
   // Growth beyond materialChangeDays -> material update (3.6ג).
   const grown = planScheduleAlerts({
-    indicators: [ind], isBootstrap: false, asOf: AS_OF, snapshotIds,
+    indicators: [ind], asOf: AS_OF, snapshotIds,
     existingAlerts: [{ ...base, materiality_bucket: 4, working_days_late: (ind.lateness.workingDaysLate ?? 0) - 10 }]
   });
   assert.equal(grown.updates[0].reason, "material");
   assert.equal(grown.updates[0].patch.lifecycle_status, "updated");
   // A baselined placeholder reactivates only on material worsening (3.6א).
   const reactivated = planScheduleAlerts({
-    indicators: [ind], isBootstrap: false, asOf: AS_OF, snapshotIds,
+    indicators: [ind], asOf: AS_OF, snapshotIds,
     existingAlerts: [{ ...base, baselined: true, materiality_bucket: 3, working_days_late: 1 }]
   });
   assert.equal(reactivated.updates[0].reason, "reactivated");
   assert.equal(reactivated.updates[0].patch.baselined, false);
   const dormant = planScheduleAlerts({
-    indicators: [ind], isBootstrap: false, asOf: AS_OF, snapshotIds,
+    indicators: [ind], asOf: AS_OF, snapshotIds,
     existingAlerts: [{ ...base, baselined: true, materiality_bucket: 4, working_days_late: ind.lateness.workingDaysLate }]
   });
   assert.equal(dormant.updates.length, 0); // still suppressed, untouched
@@ -2661,7 +2669,7 @@ test("schedule alerts: milestone-only breach becomes an alert with a surrogate k
     contractMilestone: { milestoneKey: "m-comp", name: "השלמת העבודות", contractDate: "2026-02-12", isProjectCompletion: true }
   });
   const snapshotIds = { [subjectKeyOf(milestoneInd)]: "snap-m" };
-  const plan = planScheduleAlerts({ indicators: [milestoneInd], existingAlerts: [], isBootstrap: false, asOf: AS_OF, snapshotIds });
+  const plan = planScheduleAlerts({ indicators: [milestoneInd], existingAlerts: [], asOf: AS_OF, snapshotIds });
   assert.equal(plan.creates.length, 1); // confidence 0.75 (contract basis) passes the medium gate
   assert.equal(plan.creates[0].activity_key, "milestone:m-comp"); // NOT NULL surrogate
   assert.equal(plan.creates[0].severity_level, 5);
@@ -2671,7 +2679,7 @@ test("schedule alerts: milestone-only breach becomes an alert with a surrogate k
 test("schedule alerts: alerts close with a reason and are never deleted", () => {
   const done = freshIndicator({ percentComplete: 100, plannedFinish: "2026-09-01" }); // completed_on_time
   const plan = planScheduleAlerts({
-    indicators: [done], isBootstrap: false, asOf: AS_OF, snapshotIds: {},
+    indicators: [done], asOf: AS_OF, snapshotIds: {},
     existingAlerts: [
       { id: "al-1", activity_key: done.subject.activityKey, alert_type: "schedule_breach", baselined: false, lifecycle_status: "open" },
       { id: "al-2", activity_key: "gantt:f:999", alert_type: "schedule_breach", baselined: false, lifecycle_status: "open" },

@@ -15,6 +15,7 @@
 // schedule source and no Schedule-specific URL or key. (The superadmin
 // Contracts tooling passes its server-owned config here explicitly.)
 
+import { isDeepStrictEqual } from "node:util";
 import { getConfig, readLocalSettings, supabaseHeaders } from "./config.js";
 import { contentSupabaseConfig } from "./supabase.js";
 import { companyDbRequiredError } from "./companyDb.js";
@@ -130,24 +131,29 @@ export function normalizeGanttTask(row, { fileId = null } = {}) {
 
 // Current = latest relevancy_date (the Data Date — NOT uploaded_at; a schedule
 // uploaded later does not necessarily describe a later state, spec 6.1).
-// Two versions sharing the top relevancy_date is a source_conflict.
-export function pickCurrentVersion(files = []) {
-  const usable = files.filter((file) => file && file.file_id != null);
-  if (!usable.length) return { current: null, previous: null, versionConflict: false };
-  const dateOf = (file) => String(file.relevancy_date ?? file.uploaded_at ?? "");
-  const sorted = [...usable].sort((a, b) =>
-    dateOf(b).localeCompare(dateOf(a))
+const scheduleVersionDate = (file) => String(file.relevancy_date ?? file.uploaded_at ?? "");
+
+function orderedScheduleVersions(files) {
+  return files.filter((file) => file?.file_id != null).sort((a, b) =>
+    scheduleVersionDate(b).localeCompare(scheduleVersionDate(a))
     || String(b.uploaded_at ?? "").localeCompare(String(a.uploaded_at ?? ""))
     || String(b.file_id).localeCompare(String(a.file_id))
   );
-  const current = sorted[0];
-  const previous = sorted[1] ?? null;
-  const versionConflict = Boolean(
-    previous
-    && current.relevancy_date != null
-    && String(current.relevancy_date) === String(previous.relevancy_date)
-  );
-  return { current, previous, versionConflict };
+}
+
+function scheduleVersionConflict(current, previous) {
+  return Boolean(previous && current.relevancy_date != null
+    && String(current.relevancy_date) === String(previous.relevancy_date));
+}
+
+export function pickCurrentVersion(files = []) {
+  const [current = null, previous = null] = orderedScheduleVersions(files);
+  return { current, previous, versionConflict: scheduleVersionConflict(current, previous) };
+}
+
+function comparableScheduleTasks(tasks) {
+  // Upload IDs change on every upload, even when all parsed activities match.
+  return tasks.map(({ activityKey, sourceVersionId, ...task }) => task);
 }
 
 // ─── Data access — the only place that picks a database ──────────────────────
@@ -313,6 +319,7 @@ export async function loadScheduleSource({
   projectId,
   settings: settingsInput = null,
   includeExactCounts = false,
+  findDistinctComparison = false,
   fetchImpl = fetch
 }) {
   if (!projectId) throw new Error("loadScheduleSource: projectId is required");
@@ -342,14 +349,61 @@ export async function loadScheduleSource({
     };
   }
 
+  const tasksPath = (fileId) =>
+    `/rest/v1/${sourceSettings.tasksTable}?select=${TASK_COLUMNS}&project_id=eq.${encodeURIComponent(projectId)}&file_id=eq.${encodeURIComponent(fileId)}&order=task_uid.asc`;
   const loadTasks = (fileId) => scheduleFetch({
     config: cfg, settings: sourceSettings, database: sourceDatabase,
-    path: `/rest/v1/${sourceSettings.tasksTable}?select=${TASK_COLUMNS}&project_id=eq.${encodeURIComponent(projectId)}&file_id=eq.${encodeURIComponent(fileId)}&order=task_uid.asc`,
+    path: tasksPath(fileId),
     options: includeExactCounts
       ? { headers: { Prefer: "count=exact" }, includeExactCount: true }
       : {},
     fetchImpl
   });
+
+  if (findDistinctComparison) {
+    const loadVersionTasks = async (file) => {
+      const rows = [];
+      // Compare the entire schedule, including activities beyond the API's first page.
+      while (true) {
+        const page = await scheduleFetch({
+          config: cfg, settings: sourceSettings, database: sourceDatabase,
+          path: `${tasksPath(file.file_id)}&limit=1000&offset=${rows.length}`,
+          options: { headers: { Prefer: "count=exact" }, includeExactCount: true },
+          fetchImpl
+        });
+        rows.push(...page.rows);
+        if (!page.rows.length || (page.exactCount != null && rows.length >= page.exactCount)) break;
+      }
+      return rows.map((row) => normalizeGanttTask(row, { fileId: file.file_id })).filter(Boolean);
+    };
+    const tasks = await loadVersionTasks(current);
+    const comparable = comparableScheduleTasks(tasks);
+    let comparisonFile = null;
+    let previousTasks = [];
+    for (const candidate of orderedScheduleVersions(files).slice(1)) {
+      if (!tasks.length) break;
+      if (candidate.file_id === current.file_id) continue;
+      const candidateTasks = await loadVersionTasks(candidate);
+      if (!candidateTasks.length || isDeepStrictEqual(comparable, comparableScheduleTasks(candidateTasks))) continue;
+      comparisonFile = candidate;
+      previousTasks = candidateTasks;
+      break;
+    }
+    return {
+      tasks,
+      previousTasks,
+      files,
+      scheduleMeta: {
+        relevancyDate: current.relevancy_date ?? null,
+        versionCount: files.length,
+        displayName: current.display_name ?? null,
+        sourceVersionId: current.file_id,
+        versionConflict: scheduleVersionConflict(current, comparisonFile),
+        hasComparisonVersion: comparisonFile !== null
+      },
+      settings: sourceSettings
+    };
+  }
 
   const currentResponse = await loadTasks(current.file_id);
   const previousResponse = previous ? await loadTasks(previous.file_id) : null;
@@ -357,7 +411,6 @@ export async function loadScheduleSource({
   const previousRows = previous
     ? (includeExactCounts ? previousResponse.rows : previousResponse)
     : [];
-
   return {
     tasks: currentRows.map((row) => normalizeGanttTask(row, { fileId: current.file_id })).filter(Boolean),
     previousTasks: previousRows.map((row) => normalizeGanttTask(row, { fileId: previous?.file_id })).filter(Boolean),
@@ -495,12 +548,12 @@ export async function listScheduleProjects({ config = null, settings: settingsIn
 
 // One-call convenience for the orchestrator: everything sweep()/computeIndicator()
 // need, plus warnings about degraded inputs (missing engine tables).
-export async function loadScheduleInputs({ config = null, projectId, engineProjectId = null, settings: settingsInput = null }) {
+export async function loadScheduleInputs({ config = null, projectId, engineProjectId = null, settings: settingsInput = null, findDistinctComparison = false }) {
   if (!projectId) throw new Error("loadScheduleInputs: projectId is required");
   const cfg = config || getConfig();
   const settings = settingsInput || scheduleSettings();
   const warnings = [];
-  const source = await loadScheduleSource({ config: cfg, projectId, settings });
+  const source = await loadScheduleSource({ config: cfg, projectId, settings, findDistinctComparison });
   const scheduleProjectId = engineProjectId || projectId;
   const calendar = await loadScheduleCalendar({ config: cfg, projectId: scheduleProjectId, settings, warnings });
   const contractMilestones = await loadContractMilestones({ config: cfg, projectId: scheduleProjectId, settings, warnings });
