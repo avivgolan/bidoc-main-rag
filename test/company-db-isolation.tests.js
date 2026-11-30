@@ -167,6 +167,87 @@ export function registerCompanyDbIsolationTests(test) {
     });
   });
 
+  test("company db: schedule alert-scan waits for a distinct schedule and retires baseline alerts", async () => {
+    const baseline = { file_id: "baseline", uploaded_at: "2026-11-25", relevancy_date: "2026-11-24" };
+    const copy = { ...baseline, file_id: "reupload", uploaded_at: "2026-11-26" };
+    const revision = { file_id: "revision", uploaded_at: "2026-11-27", relevancy_date: "2026-11-27" };
+    const task = { task_uid: 1, task_name: "Finish work", start_date: "2026-11-01", finish_date: "2026-11-20", percent_complete: 20 };
+    let files = [baseline];
+    let activeAlerts = [];
+    await withServer(async ({ handler, calls }) => {
+      const scan = async (asOf) => {
+        const start = calls.length;
+        const answer = await request(handler, {
+          url: "/api/schedule/alert-scan", headers: companyHeaders({ secret: INGEST_SECRET }),
+          body: { projectId: PROJECT_A, asOf }
+        });
+        assert.equal(answer.status, 200, JSON.stringify(answer.body));
+        assertOnlyCompanyDb(calls.slice(start), COMPANY_A, "schedule alert-scan");
+        return answer.body;
+      };
+
+      const first = await scan("2026-11-25");
+      assert.equal(first.created, 0);
+      assert.ok(first.snapshot.inserted > 0);
+      activeAlerts = [
+        { id: "historical-summary", activity_key: "__bootstrap_summary__", baselined: false },
+        { id: "baseline-reminder", activity_key: "gantt:baseline:1", baselined: false },
+        { id: "existing-hidden", activity_key: "gantt:baseline:2", baselined: true }
+      ];
+      const repeated = await scan("2026-11-26");
+      assert.equal(repeated.created, 0);
+      assert.equal(repeated.resolved, 2);
+      assert.deepEqual(activeAlerts.map(({ id }) => id), ["existing-hidden"]);
+
+      files = [copy, baseline];
+      const duplicate = await scan("2026-11-27");
+      assert.equal(duplicate.created, 0);
+      assert.equal(duplicate.resolved, 0);
+      assert.equal(duplicate.updated, 0);
+
+      // The revision changes only the second page. A copy of the revision
+      // should still compare with the distinct baseline farther back.
+      const revisionCopy = { ...revision, file_id: "revision-copy", uploaded_at: "2026-11-28" };
+      files = [revisionCopy, revision, copy, baseline];
+      activeAlerts = [];
+      const compared = await scan("2026-11-28");
+      assert.equal(compared.isBootstrap, false);
+      assert.ok(compared.created > 0);
+      assert.ok(activeAlerts.every((alert) => alert.baselined === false));
+    }, { route: ({ url, method, body }) => {
+      const target = new URL(url);
+      switch (target.pathname) {
+        case "/rest/v1/projects":
+          return jsonResponse([{ id: PROJECT_A, is_active: true }]);
+        case "/rest/v1/gantt_files":
+          return jsonResponse(files);
+        case "/rest/v1/gantt_tasks": {
+          const file_id = target.searchParams.get("file_id").slice(3);
+          const offset = Number(target.searchParams.get("offset"));
+          const revised = file_id.startsWith("revision");
+          const rows = [
+            { ...task, file_id },
+            { ...task, file_id, task_uid: 2, percent_complete: revised ? 30 : 20 }
+          ];
+          return jsonResponse(rows.slice(offset, offset + 1), 200, { "Content-Range": `${offset}-${offset}/2` });
+        }
+        case "/rest/v1/schedule_indicator_snapshots":
+          return method === "POST" ? jsonResponse(body.map((row, index) => ({ ...row, id: `snapshot-${index}` }))) : jsonResponse([]);
+        case "/rest/v1/schedule_alerts":
+          if (method === "POST") activeAlerts.push(...body);
+          if (method === "PATCH") {
+            assert.equal(body.lifecycle_status, "resolved");
+            assert.equal(body.baselined, true);
+            const alertId = target.searchParams.get("id").slice(3);
+            activeAlerts = activeAlerts.filter(({ id }) => id !== alertId);
+          }
+          return jsonResponse(activeAlerts);
+        default:
+          return null;
+      }
+    } });
+  });
+
   test("company db: chat for Project A reads only Company A and never MAIN", async () => {
     await withServer(async ({ handler, calls }) => {
       const start = calls.length;
