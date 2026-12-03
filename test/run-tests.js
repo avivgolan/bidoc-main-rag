@@ -3045,14 +3045,19 @@ test("data query routes required advance notice to Project evidence and keeps re
   const classification = { type: "RAG", tool_hint: "data_query" };
   for (const message of [
     "כמה שעות מראש צריך הקבלן להזמין את הקונסטרוקטור לפני כל יציקת בטון באנגל 6?",
-    "How many days in advance must the contractor notify the engineer?"
+    "How many days in advance must the contractor notify the engineer?",
+    "How many days in advance must the contractor email the engineer?",
+    "How many hours in advance must the contractor submit the safety report?",
+    "כמה שעות מראש על הקבלן להזמין את הקונסטרוקטור?"
   ]) {
     const routing = classifyDataQueryCapability(message, { settings, hasDataQueryHint: true });
-    assert.equal(routing.warning, "semantic_question_route_elsewhere");
+    assert.equal(routing.warning, "semantic_question_route_elsewhere", message);
+    assert.equal(routing.suggestedAgent, "hybrid_search", message);
     assert.equal(shouldBypassGenericRetrieval({ message, classification, settings, routing }), false);
   }
-  const count = "כמה חשבוניות יש בפרויקט?";
-  assert.equal(shouldBypassGenericRetrieval({ message: count, classification, settings }), true);
+  for (const count of ["כמה חשבוניות יש בפרויקט?", "How many emails are there?"]) {
+    assert.equal(shouldBypassGenericRetrieval({ message: count, classification, settings }), true);
+  }
 });
 
 test("data query Phase 4A.2 preserves mixed-question routing and dormant Main scheduling", () => {

@@ -151,8 +151,9 @@ export function registerCompanyDbIsolationTests(test) {
       content: "מפרט לעבודות הריסה באנגל 6. בפרק זה מבוא כללי לפרויקט.",
       score: 0.9
     };
-    const boundary = "פירוט העבודות באתר. ".repeat(65);
     const fence = "בתחילת עבודות ההריסה יש להציב גדר איסכורית בגובה 2.2 מטר.";
+    // PostgreSQL measures these indexed passages in Unicode characters.
+    const boundary = "🧱".repeat(1600 - Array.from(fence).length);
     const citation = "/api/file-center/knowledge-base/original";
     let matching = true;
     let rpcAvailable = true;

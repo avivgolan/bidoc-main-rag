@@ -7,6 +7,11 @@ import { contentSupabaseRequest } from "./supabase.js";
 export const KNOWLEDGE_PASSAGE_LENGTH = 1600;
 const MAX_FILE_PASSAGES = 3;
 
+// PostgreSQL counts Unicode code points when publishing passages.
+export function clipKnowledgePassage(text, limit = KNOWLEDGE_PASSAGE_LENGTH) {
+  return Array.from(text).slice(0, limit).join("");
+}
+
 // BiDoc supplies this origin on authorized Chat requests whose Files use the
 // canonical Project File table. The citation rechecks access and the revision
 // when opened, without putting a signed storage URL in chat history.
@@ -54,7 +59,7 @@ export async function searchProjectKnowledgeFiles({ config, query, topK = 8 }) {
       files.set(source.href, file);
     }
     if (file.passages.size < MAX_FILE_PASSAGES) {
-      file.passages.add(Array.from(row.content.trim()).slice(0, KNOWLEDGE_PASSAGE_LENGTH).join(""));
+      file.passages.add(clipKnowledgePassage(row.content.trim()));
     }
   }
   return Array.from(files.values(), ({ passages, ...file }) => {

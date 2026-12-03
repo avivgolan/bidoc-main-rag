@@ -75,7 +75,7 @@ export const DATA_QUERY_QUANTITATIVE_PATTERN = /כמה|מספר|ספור|ספי�
 
 // A specified notice period comes from Project evidence. "How many hours"
 // alone is insufficient to identify an operation on stored metadata.
-const REQUIRED_ADVANCE_NOTICE_PATTERN = /כמה\s+(?:שעות|ימים|שבועות)\s+מראש\s+(?:צריך|נדרש|חייב|יש\s+ל)|\bhow\s+many\s+(?:hours?|days?|weeks?)\s+in\s+advance\s+(?:must|should)\b/iu;
+const REQUIRED_ADVANCE_NOTICE_PATTERN = /^(?:כמה\s+(?:שעות|ימים|שבועות)\s+מראש\s+(?:צריך|נדרש|חייב|יש\s+ל|על\s+(?:\S+\s+){1,3}ל\S+)|how\s+many\s+(?:hours?|days?|weeks?)\s+in\s+advance\s+(?:must|should)\b)/iu;
 const DATA_QUERY_SEMANTIC_PATTERN = /ציטוט|צטט|מי אמר|מי השתתף|מה נאמר|הצג.{0,20}(?:מקור|ראיה)|ראיות|למה|מדוע|סיבה|הסבר|מה הוחלט|הוחלט|החלט(?:ה|ות)|התחייב|משתתפ|נוכח|נוכחות|נימוק|רציונל|מועד|דדליין|סכם|סיכום|תמצת|תמצית|תובנ(?:ה|ות)|ניתוח|מידע\s+כולל|גורם שורש|אחראי|cite|citation|quote|who (?:said|attended|participated)|what (?:did|was).{0,30}say|what was (?:decided|discussed|raised|covered)|decid(?:e|ed|ing|ion|ions)|commitments?|participants?|attendees?|attendance|rationale|deadlines?|due\s+dates?|reason|cause|show.{0,20}(?:source|evidence)|evidence|why|explain|describ(?:e|ed|ing)|summari[sz]e|insights?|analy[sz](?:e|ed|ing|is)|overview|root cause|responsib/iu;
 const DATA_QUERY_MEETING_SEMANTIC_DETAIL_PATTERN = /מה\s+עלה|על\s+מה\s+דיברו|what\s+was\s+(?:discussed|raised|covered)/iu;
 const DATA_QUERY_LOOKUP_TARGET_PATTERN = /\b(?:invoice|invoices|transaction|transactions|payment|payments|receipt|receipts|meeting|meetings|email|emails|message|messages|conversation|conversations|report|reports|alert|alerts|exception|exceptions|change\s+order|change\s+orders|record|records|document|documents)\b|חשבוני(?:ת|ות)|עסק(?:ה|אות)|תשלו(?:ם|מים)|קבל(?:ה|ות)|ישיב(?:ה|ות)|פגיש(?:ה|ות)|מייל(?:ים)?|הודע(?:ה|ות)|שיח(?:ה|ות)|דוח(?:ות)?|דו["״]?ח(?:ות)?|התרא(?:ה|ות)|חריג(?:ה|ים|ות)?|רשומ(?:ה|ות)|מסמ(?:ך|כים)/iu;
@@ -2194,6 +2194,19 @@ function dataQueryExceptionLookupHasUnapprovedModifier(text) {
   return !english.some((pattern) => pattern.test(normalized)) && !hebrew.test(normalized);
 }
 
+function semanticDataQueryRoute(suggestedAgent) {
+  return {
+    supported: false,
+    domain: "semantic_or_citation",
+    intent: null,
+    lookup: null,
+    metricScope: null,
+    reason: "Data Query supports structured metadata metrics, not semantic interpretation or citation retrieval.",
+    warning: "semantic_question_route_elsewhere",
+    suggestedAgent
+  };
+}
+
 export function classifyDataQueryCapability(question, {
   hasExplicitPlan = false,
   hasDataQueryHint = false,
@@ -2201,8 +2214,11 @@ export function classifyDataQueryCapability(question, {
   lookupAvailable = false,
   lookupMaxRows = 50
 } = {}) {
-  const financialTypeAnalysis = analyzeDataQueryFinancialTransactionType(question);
   const text = normalizeDataQueryHebrewQuestion(question);
+  if (!hasExplicitPlan && REQUIRED_ADVANCE_NOTICE_PATTERN.test(text)) {
+    return semanticDataQueryRoute("hybrid_search");
+  }
+  const financialTypeAnalysis = analyzeDataQueryFinancialTransactionType(question);
   const metricScope = parseDataQueryMetricScope(question);
   const quantitativeTarget = dataQueryLookupTargetTable(text, financialTypeAnalysis.match);
   const parsedLookupCandidate = parseDataQueryLookupIntent(question);
@@ -2245,7 +2261,6 @@ export function classifyDataQueryCapability(question, {
     ? text.replace(/\bprice\s+quotes?\b/giu, "")
     : text;
   const semantic = DATA_QUERY_SEMANTIC_PATTERN.test(semanticText) ||
-    (!hasExplicitPlan && !quantitativeTarget && REQUIRED_ADVANCE_NOTICE_PATTERN.test(text)) ||
     (quantitativeTarget === "alerts" && DATA_QUERY_ALERT_SEMANTIC_DETAIL_PATTERN.test(text)) ||
     (quantitativeTarget === "meetings" && DATA_QUERY_MEETING_SEMANTIC_DETAIL_PATTERN.test(text)) ||
     (quantitativeTarget === "emails" && DATA_QUERY_EMAIL_SEMANTIC_DETAIL_PATTERN.test(text)) ||
@@ -2918,16 +2933,7 @@ export function classifyDataQueryCapability(question, {
           : quantitativeTarget === "consultants_reports" || DATA_QUERY_CONSULTANT_SEMANTIC_DETAIL_PATTERN.test(text)
             ? "consultants_reports"
           : "hybrid_search";
-    return {
-      supported: false,
-      domain: "semantic_or_citation",
-      intent: null,
-      lookup: null,
-      metricScope: null,
-      reason: "Data Query supports structured metadata metrics, not semantic interpretation or citation retrieval.",
-      warning: "semantic_question_route_elsewhere",
-      suggestedAgent
-    };
+    return semanticDataQueryRoute(suggestedAgent);
   }
   if (
     quantitativeTarget === "meetings" &&

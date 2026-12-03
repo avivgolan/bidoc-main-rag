@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { KNOWLEDGE_PASSAGE_LENGTH } from "./projectKnowledgeFiles.js";
+import { clipKnowledgePassage, KNOWLEDGE_PASSAGE_LENGTH } from "./projectKnowledgeFiles.js";
 
 export const MAIN_EVIDENCE_CONTRACT = "canonical_evidence.v1";
 export const DEFAULT_MAIN_INPUT_BUDGET_TOKENS = 24_000;
@@ -534,7 +534,7 @@ function buildSourceRegistry({ selected, allCandidates, limit }) {
 
 function evidenceRecord(candidate, registry, excerptLimit, filePassageLimit = excerptLimit) {
   const excerpt = candidate.sourceTable === "project_knowledge_files"
-    ? [candidate.excerpt, ...candidate.supportingPassages].map(text => cleanText(text, filePassageLimit)).join("\n\n")
+    ? [candidate.excerpt, ...candidate.supportingPassages].map(text => clipKnowledgePassage(normalizeText(text), filePassageLimit)).join("\n\n")
     : cleanText(candidate.excerpt, excerptLimit);
   return removeUndefined({
     evidence_id: candidate.evidenceKey,
@@ -728,12 +728,15 @@ function normalizeDate(value) {
   return match ? match[0] : cleanText(raw, 40);
 }
 
-function cleanText(value, limit = 1000) {
-  const text = String(value || "")
+function normalizeText(value) {
+  return String(value || "")
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return text.slice(0, Math.max(0, Number(limit || 0)));
+}
+
+function cleanText(value, limit = 1000) {
+  return normalizeText(value).slice(0, Math.max(0, Number(limit || 0)));
 }
 
 function cleanIdentifier(value) {
