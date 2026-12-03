@@ -153,6 +153,7 @@ function buildRequestConfig(req, body = {}) {
   return {
     ...base,
     projectId: pid,
+    projectKnowledgeBaseOrigin: header("x-bidoc-knowledge-base-origin"),
     contentSource: {
       ...base.contentSource,
       supabaseUrl: connection.supabaseUrl,

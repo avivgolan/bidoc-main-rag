@@ -64,6 +64,7 @@ import {
 import { hasCompanyDbConnection } from "./companyDb.js";
 import { REQUEST_MODE_LAB, REQUEST_MODE_PROJECT } from "./requestMode.js";
 import { loadProjectConversation, projectAgentMemory, projectRoutingMemory, startEarlierSummary } from "./projectChatHistory.js";
+import { searchProjectKnowledgeFiles } from "./projectKnowledgeFiles.js";
 
 export const KNOWLEDGE_PLANNER_RESPONSE_FORMAT = { type: "json_object" };
 
@@ -611,6 +612,12 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
   }
 
   if (!structuredDataQueryRoute) {
+    const referenceSearch = searchProjectKnowledgeFiles({ config, query: message }).catch((error) => {
+      // Ordinary Chat can still answer from the Project index if a Company
+      // has not migrated its Knowledge Base yet.
+      emitRunEvent(runId, "project_knowledge_files", "Project Knowledge Base search unavailable", { error: error.message });
+      return [];
+    });
     try {
     emitRunEvent(runId, "hybrid_search", "Running Hybrid Search", {
       rpc: config.retrieval.rpcName,
@@ -690,6 +697,13 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
       emitRunEvent(runId, "hybrid_search", "Hybrid Search failed", { error: error.message });
       emitRunEvent(runId, "retrieval_filters", "Retrieval filters skipped because Hybrid Search failed", { error: error.message });
       emitRunEvent(runId, "deduplication", "Deduplication skipped because Hybrid Search failed", { error: error.message });
+    }
+    const references = await referenceSearch;
+    if (references.length) {
+      hybridResults = uniqueRows([...references, ...normalizeRows(hybridResults)]);
+      const fileSources = extractLinks(references, config);
+      sources.push(...fileSources);
+      toolCalls.push(annotateToolCall({ toolName: "project_knowledge_files", ok: true, data: references, sources: fileSources }));
     }
   } else {
     const reason = recentItemsRoute
