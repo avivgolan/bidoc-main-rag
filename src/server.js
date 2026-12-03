@@ -465,16 +465,20 @@ async function handleApi(req, res, url) {
     if (qaResponse.matched !== false) return sendJson(res, qaResponse.status, qaResponse.body);
   }
 
-  if (req.method === "POST" && url.pathname === "/api/chat") {
+  // The Knowledge Base path uses the default Project-only route gate.
+  const knowledgeBaseOnly = url.pathname === "/api/chat/project-knowledge-base";
+  if (req.method === "POST" && (url.pathname === "/api/chat" || knowledgeBaseOnly)) {
     if (!checkBidocSecretForRead(req)) return sendJson(res, 401, { error: "Unauthorized" });
     const body = await readJson(req);
-    if (!body.message) return sendJson(res, 400, { error: "message is required" });
+    if (typeof body.message !== "string" || !body.message.trim()) return sendJson(res, 400, { error: "message is required" });
     let dashboardChat = null;
-    try {
-      const { resolveDashboardChat } = await import("./dashboard/chat.js");
-      dashboardChat = await resolveDashboardChat(req, body, { config: isLabModeRequest(req) ? buildRequestConfig(req) : modeConfig(req) });
-    } catch (error) {
-      return sendJson(res, error.status || 500, { error: error.message, code: error.code });
+    if (!knowledgeBaseOnly) {
+      try {
+        const { resolveDashboardChat } = await import("./dashboard/chat.js");
+        dashboardChat = await resolveDashboardChat(req, body, { config: isLabModeRequest(req) ? buildRequestConfig(req) : modeConfig(req) });
+      } catch (error) {
+        return sendJson(res, error.status || 500, { error: error.message, code: error.code });
+      }
     }
     if (dashboardChat) {
       body.projectId = dashboardChat.projectId;
@@ -528,7 +532,8 @@ async function handleApi(req, res, url) {
           runId,
           sourcesEnabled: body.sourcesEnabled !== false,
           deepResearch: body.deepResearch === true,
-          attachments: normalizeChatAttachments(body.attachments),
+          attachments: knowledgeBaseOnly ? [] : normalizeChatAttachments(body.attachments),
+          knowledgeBaseOnly,
           ephemeral
         });
         unsubscribe();
@@ -553,7 +558,8 @@ async function handleApi(req, res, url) {
         runId,
         sourcesEnabled: body.sourcesEnabled !== false,
         deepResearch: body.deepResearch === true,
-        attachments: normalizeChatAttachments(body.attachments),
+        attachments: knowledgeBaseOnly ? [] : normalizeChatAttachments(body.attachments),
+        knowledgeBaseOnly,
         ephemeral
       });
       return sendJson(res, 200, { ...output, runId });
