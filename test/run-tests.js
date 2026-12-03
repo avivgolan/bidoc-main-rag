@@ -3040,6 +3040,21 @@ test("data query Phase 4A.2 applies project and canonical transaction-date scope
   assert.equal(validateQueryPlan(scoped.plan, { ...settings, expectedLookup: route.lookup }).ok, true);
 });
 
+test("data query routes required advance notice to Project evidence and keeps record counts exact", () => {
+  const settings = dataQueryFinancialTestSettings();
+  const classification = { type: "RAG", tool_hint: "data_query" };
+  for (const message of [
+    "כמה שעות מראש צריך הקבלן להזמין את הקונסטרוקטור לפני כל יציקת בטון באנגל 6?",
+    "How many days in advance must the contractor notify the engineer?"
+  ]) {
+    const routing = classifyDataQueryCapability(message, { settings, hasDataQueryHint: true });
+    assert.equal(routing.warning, "semantic_question_route_elsewhere");
+    assert.equal(shouldBypassGenericRetrieval({ message, classification, settings, routing }), false);
+  }
+  const count = "כמה חשבוניות יש בפרויקט?";
+  assert.equal(shouldBypassGenericRetrieval({ message: count, classification, settings }), true);
+});
+
 test("data query Phase 4A.2 preserves mixed-question routing and dormant Main scheduling", () => {
   const baselineSettings = dataQueryTestSettings({
     manifest: buildDataQueryManifest({ contentSource: {} }),

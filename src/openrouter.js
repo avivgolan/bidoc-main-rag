@@ -317,7 +317,9 @@ export async function rerankWithLlm({ apiKey, model, query, results, topK = 10, 
   if (!apiKey) throw new Error("OPENROUTER_API_KEY is missing");
   const candidates = results.map((row, index) => ({
     index,
-    text: extractResultText(row).slice(0, 1800),
+    text: row.source_table === "project_knowledge_files" && Array.isArray(row.supporting_passages)
+      ? [row.content, ...row.supporting_passages].join("\n\n")
+      : extractResultText(row).slice(0, 1800),
     scores: {
       vector_score: row.vector_score ?? row.similarity ?? row.score ?? null,
       keyword_score: row.keyword_score ?? null,

@@ -2,7 +2,7 @@
 note_type: durable-memory-branch
 project: bidoc agent
 branch: chat
-last_updated: 2026-09-01
+last_updated: 2026-12-03
 tags:
   - chat
   - rag
@@ -67,6 +67,8 @@ tags:
 - The final local broad run completed with 17,038 actual Main prompt tokens, 18 evidence records, `finish_reason=stop`, and no retry. Its three structured sources were not rendered as clickable inline answer links, which remains an explicit answer/citation-phase blocker.
 
 ## Recent Changes
+
+- 2026-12-03 — Both Project Chat routes can use up to three ranked passages from one ready Project Knowledge Base File. The passages share one revision-checked original File citation. Compact synthesis shortens each passage when the request exceeds its budget.
 
 - 2026-09-01 -- Completed Phase 2 local live verification after fixing failure-path metric scope and broad tool duplication. Semantic and broad Main answers completed under the 24K prompt target, exact invoice stayed on Data Query with Main skipped, and 9 payload plus 10 integrity tests pass. Direct semantic citation links remain open; the default flag is still disabled and no deployment occurred.
 - 2026-08-31 -- Added Phase 1 completion integrity, one bounded retry, cache-safe rejection, truthful Main/conflict workflow states, stable failure codes, diagnostic UI badges, and focused tests. No model, routing, payload, database, or deployment change was made.

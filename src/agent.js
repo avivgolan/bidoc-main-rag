@@ -849,7 +849,9 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
         type: "reranker",
         keyParts: {
           query: message,
-          source_ids: rerankRows.map(rowKey),
+          source_ids: rerankRows.map(row => row.source_table === "project_knowledge_files"
+            ? [rowKey(row), hashValue([row.content, row.supporting_passages])]
+            : rowKey(row)),
           model: config.models.reranker,
           topK: rerankTopK,
           prompt_hash: hashValue(config.prompts?.reranker || "")
@@ -2780,6 +2782,7 @@ async function synthesizeAnswer({ message, classification, memory, memorySummary
             broadRecordLimit: retryPolicy.recordLimit,
             minimumRecords: Math.min(3, retryPolicy.recordLimit),
             excerptLimit: retryPolicy.chunkTextLimit,
+            filePassageLimit: retryPolicy.chunkTextLimit,
             minimumExcerptLimit: Math.min(320, retryPolicy.chunkTextLimit),
             graphLimit: 4,
             budgetTokens: Math.min(Number(config.rag?.mainInputBudgetTokens || 24_000), 12_000),

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { KNOWLEDGE_PASSAGE_LENGTH } from "./projectKnowledgeFiles.js";
 
 export const MAIN_EVIDENCE_CONTRACT = "canonical_evidence.v1";
 export const DEFAULT_MAIN_INPUT_BUDGET_TOKENS = 24_000;
@@ -9,6 +10,7 @@ export const DEFAULT_MAIN_EVIDENCE_EXCERPT_LIMIT = 900;
 const RETRIEVAL_TOOL_NAMES = new Set([
   "hybrid_search",
   "hybrid_search_plan",
+  "project_knowledge_files",
   "graph_search",
   "reranker"
 ]);
@@ -73,6 +75,12 @@ export function buildCompactMainPayload({
 
   let recordLimit = configuredRecordLimit;
   let excerptLimit = configuredExcerptLimit;
+  // Keep the full indexed passages when the measured request fits. A tight
+  // budget or a compact retry can shorten each passage independently.
+  const configuredFilePassageLimit = deduplicated.some(candidate => candidate.sourceTable === "project_knowledge_files")
+    ? options.filePassageLimit ?? KNOWLEDGE_PASSAGE_LENGTH
+    : configuredExcerptLimit;
+  let filePassageLimit = configuredFilePassageLimit;
   let graphLimit = configuredGraphLimit;
   let assembled = null;
   let metrics = null;
@@ -92,6 +100,7 @@ export function buildCompactMainPayload({
       skippedTools,
       recordLimit,
       excerptLimit,
+      filePassageLimit,
       graphLimit,
       toolDetail,
       broad
@@ -104,8 +113,13 @@ export function buildCompactMainPayload({
       mode: "compact"
     });
     if (metrics.within_budget) break;
+    if (filePassageLimit > excerptLimit) {
+      filePassageLimit = excerptLimit;
+      continue;
+    }
     if (excerptLimit > minimumExcerptLimit) {
       excerptLimit = Math.max(minimumExcerptLimit, excerptLimit - 120);
+      filePassageLimit = Math.min(filePassageLimit, excerptLimit);
       continue;
     }
     if (recordLimit > minimumRecords) {
@@ -139,7 +153,8 @@ export function buildCompactMainPayload({
         tool_detail: toolDetail,
         broad
       },
-      trimmed: recordLimit < configuredRecordLimit
+      trimmed: filePassageLimit < configuredFilePassageLimit
+        || recordLimit < configuredRecordLimit
         || excerptLimit < configuredExcerptLimit
         || graphLimit < configuredGraphLimit
     }
@@ -237,13 +252,14 @@ function assembleCompactPayload({
   skippedTools,
   recordLimit,
   excerptLimit,
+  filePassageLimit,
   graphLimit,
   toolDetail,
   broad
 }) {
   const selected = selectEvidenceCandidates(deduplicated, recordLimit);
   const registry = buildSourceRegistry({ selected, allCandidates: deduplicated, limit: Math.max(24, selected.length + 8) });
-  const records = selected.map((candidate) => evidenceRecord(candidate, registry, excerptLimit));
+  const records = selected.map((candidate) => evidenceRecord(candidate, registry, excerptLimit, filePassageLimit));
   const payload = {
     user_message: String(userMessage || ""),
     answer_mode: answerMode,
@@ -374,9 +390,12 @@ function candidateFromRecord(record, { rank, priority, origin, resolveSourceUrl 
     row.similarity,
     row.score
   ));
-  const fingerprint = textFingerprint(excerpt);
-  const typedIdentity = sourceTable && rawId ? `${normalizeKey(sourceTable)}:${normalizeKey(rawId)}` : "";
-  const titleDateIdentity = title && date ? `${normalizeKey(title)}:${normalizeKey(date)}` : "";
+  // References can share introductory text (or titles) across different
+  // Files. Only their revision-checked original URL identifies the source.
+  const fileUrl = sourceTable === "project_knowledge_files" && url;
+  const fingerprint = fileUrl ? "" : textFingerprint(excerpt);
+  const typedIdentity = !fileUrl && sourceTable && rawId ? `${normalizeKey(sourceTable)}:${normalizeKey(rawId)}` : "";
+  const titleDateIdentity = !fileUrl && title && date ? `${normalizeKey(title)}:${normalizeKey(date)}` : "";
   const identitySeed = url || typedIdentity || titleDateIdentity || fingerprint || `${priority}:${rank}:${title}`;
   return {
     rank,
@@ -390,6 +409,7 @@ function candidateFromRecord(record, { rank, priority, origin, resolveSourceUrl 
     relevance,
     whyRelevant: cleanText(firstValue(row.rerank_reason, row.why_relevant, metadata.why_relevant), 300),
     excerpt,
+    supportingPassages: Array.isArray(row.supporting_passages) ? row.supporting_passages : [],
     fingerprint,
     typedIdentity,
     titleDateIdentity,
@@ -512,7 +532,10 @@ function buildSourceRegistry({ selected, allCandidates, limit }) {
   return { sourceMap, evidenceToSource };
 }
 
-function evidenceRecord(candidate, registry, excerptLimit) {
+function evidenceRecord(candidate, registry, excerptLimit, filePassageLimit = excerptLimit) {
+  const excerpt = candidate.sourceTable === "project_knowledge_files"
+    ? [candidate.excerpt, ...candidate.supportingPassages].map(text => cleanText(text, filePassageLimit)).join("\n\n")
+    : cleanText(candidate.excerpt, excerptLimit);
   return removeUndefined({
     evidence_id: candidate.evidenceKey,
     source_id: registry.evidenceToSource.get(candidate.evidenceKey) || null,
@@ -523,7 +546,7 @@ function evidenceRecord(candidate, registry, excerptLimit) {
     evidence_type: candidate.sourceTable || candidate.origin || "project_record",
     relevance: candidate.relevance,
     why_relevant: candidate.whyRelevant || null,
-    evidence_excerpt: cleanText(candidate.excerpt, excerptLimit),
+    evidence_excerpt: excerpt,
     duplicate_chunks_collapsed: Math.max(0, Number(candidate.duplicateCount || 1) - 1)
   });
 }

@@ -225,6 +225,7 @@ export function registerProjectChatHistoryTests(test) {
         if (!knowledgeBaseAvailable) return jsonResponse({ code: "PGRST202", message: "Function not in schema cache" }, 404);
         return jsonResponse([
           { project_id: PROJECT_A, file_id: 42, revision, title: "Panel schedule", content: "The supplier is Ember.", score: 1 },
+          { project_id: PROJECT_A, file_id: 42, revision, title: "Panel schedule", content: "The approved gauge is 4 mm.", score: 0.75 },
           { project_id: PROJECT_B, file_id: 12, revision, title: "Elsewhere", content: "UNRELATED PROJECT TEXT", score: 1 }
         ]);
       }
@@ -259,6 +260,13 @@ export function registerProjectChatHistoryTests(test) {
       assert.ok(urls.includes(regularUrl), "ordinary Project evidence should still be available");
       assert.ok(body.answer.includes(fileUrl), "the answer should cite the revision that supports it");
       const modelInputs = calls.filter(isOpenRouterChat).map(callText).join("\n");
+      const payloads = calls.filter(isOpenRouterChat).map(call => safeJson(call.body.messages.at(-1).content)).filter(Boolean);
+      const rerank = payloads.find(payload => payload.candidates);
+      const reference = rerank.candidates.find(candidate => candidate.text.includes("The supplier is Ember"));
+      assert.ok(reference.text.includes("The approved gauge is 4 mm."), "the reranker ranks each File on all of its selected passages");
+      const main = payloads.find(payload => payload.retrieval_results || payload.retrieval_context);
+      assert.match(JSON.stringify(main.retrieval_results || main.retrieval_context.records), /The approved gauge is 4 mm/);
+      assert.equal(urls.filter(url => url === fileUrl).length, 1);
       assert.match(modelInputs, /The supplier is Ember/);
       assert.match(modelInputs, /The chosen finish is brass/);
       assert.doesNotMatch(modelInputs, /UNRELATED PROJECT TEXT/);

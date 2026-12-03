@@ -2,6 +2,11 @@ import { requestProjectId, sameProjectId } from "./projectScope.js";
 import { REQUEST_MODE_PROJECT } from "./requestMode.js";
 import { contentSupabaseRequest } from "./supabase.js";
 
+// The publication RPC indexes 1,600-character passages. Search ranks up to
+// three distinct passages per File and limits the number of Files separately.
+export const KNOWLEDGE_PASSAGE_LENGTH = 1600;
+const MAX_FILE_PASSAGES = 3;
+
 // BiDoc supplies this origin on authorized Chat requests whose Files use the
 // canonical Project File table. The citation rechecks access and the revision
 // when opened, without putting a signed storage URL in chat history.
@@ -27,22 +32,33 @@ export async function searchProjectKnowledgeFiles({ config, query, topK = 8 }) {
     if (error.upstreamCode === "PGRST202") return [];
     throw error;
   }
-  const results = [];
+  const files = new Map();
   for (const row of rows) {
     if (!sameProjectId(row?.project_id, projectId) || !/^\d+$/.test(String(row.file_id)) ||
         !row.revision || typeof row.content !== "string" || !row.content.trim() || !(row.score > 0)) continue;
     const source = new URL("/api/file-center/knowledge-base/original", app);
     source.search = new URLSearchParams({ project_id: projectId, file_id: String(row.file_id), revision: row.revision });
-    results.push({
-      id: source.href,
-      project_id: projectId,
-      source_table: "project_knowledge_files",
-      source_id: String(row.file_id),
-      title: row.title,
-      content: row.content,
-      score: row.score,
-      source_url: source.href
-    });
+    let file = files.get(source.href);
+    if (!file) {
+      if (files.size >= limit) continue;
+      file = {
+        id: source.href,
+        project_id: projectId,
+        source_table: "project_knowledge_files",
+        source_id: String(row.file_id),
+        title: row.title,
+        score: row.score,
+        source_url: source.href,
+        passages: new Set()
+      };
+      files.set(source.href, file);
+    }
+    if (file.passages.size < MAX_FILE_PASSAGES) {
+      file.passages.add(Array.from(row.content.trim()).slice(0, KNOWLEDGE_PASSAGE_LENGTH).join(""));
+    }
   }
-  return results;
+  return Array.from(files.values(), ({ passages, ...file }) => {
+    const [content, ...supporting_passages] = passages;
+    return { ...file, content, ...(supporting_passages.length ? { supporting_passages } : {}) };
+  });
 }

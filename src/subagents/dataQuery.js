@@ -73,6 +73,9 @@ export const DATA_QUERY_CALLER_SOURCES = new Set([
 
 export const DATA_QUERY_QUANTITATIVE_PATTERN = /כמה|מספר|ספור|ספירה|פילוח|ממוצע|מגמה|לפי סטטוס|לפי תאריך|לפי חומרה|מה הכי הרבה|השוואה בין|תמונת מצב|מדד|\b(?:counts?|how many|number of|breakdown|break\s+down|average|trend|by status|by date|by severity|compare|distribution|total|sum|kpi)\b|\btop(?:\s+\d+)?\b/iu;
 
+// A specified notice period comes from Project evidence. "How many hours"
+// alone is insufficient to identify an operation on stored metadata.
+const REQUIRED_ADVANCE_NOTICE_PATTERN = /כמה\s+(?:שעות|ימים|שבועות)\s+מראש\s+(?:צריך|נדרש|חייב|יש\s+ל)|\bhow\s+many\s+(?:hours?|days?|weeks?)\s+in\s+advance\s+(?:must|should)\b/iu;
 const DATA_QUERY_SEMANTIC_PATTERN = /ציטוט|צטט|מי אמר|מי השתתף|מה נאמר|הצג.{0,20}(?:מקור|ראיה)|ראיות|למה|מדוע|סיבה|הסבר|מה הוחלט|הוחלט|החלט(?:ה|ות)|התחייב|משתתפ|נוכח|נוכחות|נימוק|רציונל|מועד|דדליין|סכם|סיכום|תמצת|תמצית|תובנ(?:ה|ות)|ניתוח|מידע\s+כולל|גורם שורש|אחראי|cite|citation|quote|who (?:said|attended|participated)|what (?:did|was).{0,30}say|what was (?:decided|discussed|raised|covered)|decid(?:e|ed|ing|ion|ions)|commitments?|participants?|attendees?|attendance|rationale|deadlines?|due\s+dates?|reason|cause|show.{0,20}(?:source|evidence)|evidence|why|explain|describ(?:e|ed|ing)|summari[sz]e|insights?|analy[sz](?:e|ed|ing|is)|overview|root cause|responsib/iu;
 const DATA_QUERY_MEETING_SEMANTIC_DETAIL_PATTERN = /מה\s+עלה|על\s+מה\s+דיברו|what\s+was\s+(?:discussed|raised|covered)/iu;
 const DATA_QUERY_LOOKUP_TARGET_PATTERN = /\b(?:invoice|invoices|transaction|transactions|payment|payments|receipt|receipts|meeting|meetings|email|emails|message|messages|conversation|conversations|report|reports|alert|alerts|exception|exceptions|change\s+order|change\s+orders|record|records|document|documents)\b|חשבוני(?:ת|ות)|עסק(?:ה|אות)|תשלו(?:ם|מים)|קבל(?:ה|ות)|ישיב(?:ה|ות)|פגיש(?:ה|ות)|מייל(?:ים)?|הודע(?:ה|ות)|שיח(?:ה|ות)|דוח(?:ות)?|דו["״]?ח(?:ות)?|התרא(?:ה|ות)|חריג(?:ה|ים|ות)?|רשומ(?:ה|ות)|מסמ(?:ך|כים)/iu;
@@ -2242,6 +2245,7 @@ export function classifyDataQueryCapability(question, {
     ? text.replace(/\bprice\s+quotes?\b/giu, "")
     : text;
   const semantic = DATA_QUERY_SEMANTIC_PATTERN.test(semanticText) ||
+    (!hasExplicitPlan && !quantitativeTarget && REQUIRED_ADVANCE_NOTICE_PATTERN.test(text)) ||
     (quantitativeTarget === "alerts" && DATA_QUERY_ALERT_SEMANTIC_DETAIL_PATTERN.test(text)) ||
     (quantitativeTarget === "meetings" && DATA_QUERY_MEETING_SEMANTIC_DETAIL_PATTERN.test(text)) ||
     (quantitativeTarget === "emails" && DATA_QUERY_EMAIL_SEMANTIC_DETAIL_PATTERN.test(text)) ||
