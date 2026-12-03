@@ -637,6 +637,24 @@ export function registerLabDatasetCopyTests(test) {
     }, { jfrog: { tables: jf } });
   });
 
+  test("lab dataset copy: all rows bypasses table caps and includes project rows without matching parents", async () => {
+    const jf = jfrogTables();
+    jf.emails = Array.from({ length: 5001 }, (_, index) => ({ id: index + 100, project_id: JFROG, mail_id: `mail-${index}` }));
+    jf.emails.push({ id: 6000, project_id: JFROG_OTHER, mail_id: "other-project" });
+    jf.email_attachments = [{ id: 1, project_id: JFROG, mail_id: "missing-parent" }];
+    jf.gantt_files = Array.from({ length: 6 }, (_, index) => ({ id: index + 1, project_id: JFROG, file_id: `schedule-${index}` }));
+    await withCopy(async ({ handler, state, violations }) => {
+      const { run } = await loadDataset(handler, { projectId: JFROG, rowCap: "all" });
+      assert.equal(run.status, "done");
+      assert.equal(run.rowCap, "all");
+      assert.equal(labRows(state, "emails").length, 5001);
+      assert.equal(labRows(state, "emails").some((row) => row.id === 6000), false);
+      assert.equal(labRows(state, "email_attachments").length, 1);
+      assert.equal(labRows(state, "gantt_files").length, 6);
+      assert.deepEqual(violations, []);
+    }, { jfrog: { tables: jf } });
+  });
+
   // ─── Only the copy routes reach a Company DB ──────────────────────────────
   test("lab dataset copy: the copy routes are Lab-only, and no other Lab route contacts a Company DB or the Meta DB", async () => {
     await withCopy(async ({ handler, calls }) => {
@@ -725,6 +743,7 @@ export function registerLabDatasetCopyTests(test) {
         [{ projectId: JFROG, rowCap: 0 }, "invalid_row_cap"],
         [{ projectId: JFROG, rowCap: 100000 }, "invalid_row_cap"],
         [{ projectId: JFROG, rowCap: 1.5 }, "invalid_row_cap"],
+        [{ projectId: JFROG, rowCap: "all", dateFrom: "2026-09-04" }, "invalid_date"],
         [{ projectId: "99999999-9999-4999-8999-999999999999" }, "project_not_found"]
       ];
       for (const [body, code] of bad) {
@@ -877,7 +896,7 @@ export function registerLabDatasetCopyTests(test) {
     const html = fs.readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
     const js = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
     assert.match(html, /id="labDatasetDialog"/);
-    for (const id of ["labDatasetProject", "labDatasetFrom", "labDatasetTo", "labDatasetCap", "labDatasetStart", "labDatasetBar", "labDatasetTables"]) assert.match(html, new RegExp(`id="${id}"`), id);
+    for (const id of ["labDatasetProject", "labDatasetFrom", "labDatasetTo", "labDatasetCap", "labDatasetAll", "labDatasetStart", "labDatasetBar", "labDatasetTables"]) assert.match(html, new RegExp(`id="${id}"`), id);
     assert.ok((html.match(/data-lab-load/g) || []).length >= 10, "every empty-state notice and the sidebar open the dialog");
     assert.match(html, /טען מערך בדיקה/);
     assert.match(js, /\/api\/lab\/dataset\/projects/);
