@@ -21,6 +21,7 @@ import { normalizeCompanyDbUrl, resolveProjectCompanyDbFromMeta } from "./compan
 import { LAB_PROJECT_ID } from "./labDataset.js";
 import { LAB_TABLE_COLUMNS } from "./labDatasetSchema.js";
 import {
+  LAB_COPY_ALL_ROWS,
   LAB_COPY_DEFAULT_ROW_CAP,
   LAB_COPY_MAX_ROW_CAP,
   LAB_COPY_PAGE_SIZE,
@@ -279,6 +280,10 @@ export function normalizeLoadInput(input = {}) {
   const dateFrom = date(input.dateFrom, "dateFrom");
   const dateTo = date(input.dateTo, "dateTo");
   if (dateFrom && dateTo && dateFrom > dateTo) throw new LabDatasetError("invalid_date", "dateFrom is after dateTo", 400);
+  if (input.rowCap === "all") {
+    if (dateFrom || dateTo) throw new LabDatasetError("invalid_date", "A full copy cannot have a date filter", 400);
+    return { projectId, dateFrom, dateTo, rowCap: LAB_COPY_ALL_ROWS };
+  }
   const rawCap = input.rowCap === undefined || input.rowCap === null || input.rowCap === "" ? LAB_COPY_DEFAULT_ROW_CAP : Number(input.rowCap);
   if (!Number.isInteger(rawCap) || rawCap < 1 || rawCap > LAB_COPY_MAX_ROW_CAP) {
     throw new LabDatasetError("invalid_row_cap", `rowCap must be a whole number from 1 to ${LAB_COPY_MAX_ROW_CAP}`, 400);
@@ -309,7 +314,7 @@ export function summarizeRun(run) {
     sourceProjectName: run.source_project_name || null,
     dateFrom: run.date_from || null,
     dateTo: run.date_to || null,
-    rowCap: run.row_cap,
+    rowCap: run.row_cap === LAB_COPY_ALL_ROWS ? "all" : run.row_cap,
     createdAt: run.created_at || null,
     finishedAt: run.finished_at || null,
     error: run.error || null,
@@ -498,7 +503,8 @@ async function copyTable(context) {
   state.status = "running";
   context.entry = { ...entry, sourceName: entry.sourceTable ? context.source[entry.sourceTable] || entry.table : entry.table };
   try {
-    if (entry.mode === "byIds") await copyByIdsPage(context);
+    // A full copy includes every project-scoped row, even when there is no parent match.
+    if (entry.mode === "byIds" && context.run.row_cap !== LAB_COPY_ALL_ROWS) await copyByIdsPage(context);
     else await copyScanPage(context);
   } catch (error) {
     if (isMissingTable(error)) {

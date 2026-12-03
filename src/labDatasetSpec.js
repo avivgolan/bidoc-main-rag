@@ -20,6 +20,8 @@ import { LAB_TABLE_COLUMNS } from "./labDatasetSchema.js";
 
 export const LAB_COPY_DEFAULT_ROW_CAP = 300;
 export const LAB_COPY_MAX_ROW_CAP = 5000;
+// Persist the explicit uncapped mode in the existing integer run field.
+export const LAB_COPY_ALL_ROWS = 0;
 export const LAB_COPY_PAGE_SIZE = 200;
 
 const scan = (table, label, options = {}) => ({ key: table, table, label, mode: "scan", ...options });
@@ -98,6 +100,7 @@ export function scanOrder(entry) {
 
 // How many rows of this table the slice takes, for a requested row cap.
 export function effectiveCap(entry, rowCap) {
+  if (rowCap === LAB_COPY_ALL_ROWS) return Infinity;
   const requested = Math.max(1, Math.min(Number(rowCap) || LAB_COPY_DEFAULT_ROW_CAP, LAB_COPY_MAX_ROW_CAP));
   let cap = entry.capMin ? Math.max(requested, entry.capMin) : requested;
   if (entry.capMax) cap = Math.min(cap, entry.capMax);

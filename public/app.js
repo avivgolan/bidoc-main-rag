@@ -1201,10 +1201,16 @@ async function startLabDatasetLoad() {
   labDatasetBusy = true;
   $("labDatasetStart").disabled = true;
   showLabDatasetError("");
+  const allRows = $("labDatasetAll").checked;
   try {
     let { run } = await labDatasetRequest("/api/lab/dataset/load", {
       method: "POST",
-      body: { projectId, dateFrom: $("labDatasetFrom").value || null, dateTo: $("labDatasetTo").value || null, rowCap: Number($("labDatasetCap").value) || undefined }
+      body: {
+        projectId,
+        dateFrom: allRows ? null : $("labDatasetFrom").value || null,
+        dateTo: allRows ? null : $("labDatasetTo").value || null,
+        rowCap: allRows ? "all" : Number($("labDatasetCap").value) || undefined
+      }
     });
     renderLabDatasetRun(run);
     while (run.status === "running") {
@@ -1232,6 +1238,12 @@ function wireLabDataset() {
   });
   $("labDatasetStart").addEventListener("click", startLabDatasetLoad);
   $("labDatasetClose").addEventListener("click", () => dialog.close());
+  const allRows = $("labDatasetAll");
+  const syncCopyFilters = () => {
+    for (const id of ["labDatasetFrom", "labDatasetTo", "labDatasetCap"]) $(id).disabled = allRows.checked;
+  };
+  allRows.addEventListener("change", syncCopyFilters);
+  syncCopyFilters();
 }
 
 function activateTab(tabId, pushHistory = true, options = {}) {
