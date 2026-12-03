@@ -156,15 +156,11 @@ export function registerInternalScopeAccessTests(test) {
     assert.ok(listLocalRunHistory({ limit: 50 }).some((run) => run.id === unscopedRun));
   });
 
-  test("internal access: run stream, chat, data-query and App DB routes enforce the request Project", () => {
+  test("internal access: run stream, data-query and App DB routes enforce the request Project", () => {
     const source = serverSource();
     const stream = routeSource(source, 'url.pathname.startsWith("/api/runs/") && url.pathname.endsWith("/events")', "res.writeHead(200");
     assert.match(stream, /runVisibleToRequest\(runId, \{ bidocContext: isProjectModeRequest\(req\), projectId: requestScopeProjectId\(req\) \}\)/);
     assert.match(stream, /sendJson\(res, 404/);
-
-    const chat = routeSource(source, 'url.pathname === "/api/chat")', 'url.pathname === "/api/sessions")');
-    assert.match(chat, /createRun\(runId, \{ projectId: requestProjectId\(cfg\) \}\)/);
-    assert.match(chat, /chatSessionInProject\(/);
 
     const dataQuery = routeSource(source, 'url.pathname === "/api/subagents/data-query")', "annotate$/.test");
     assert.match(dataQuery, /buildRequestConfig\(req\)/);
@@ -191,7 +187,7 @@ export function registerInternalScopeAccessTests(test) {
     assert.match(annotate, /if \(isProjectModeRequest\(req\)\) return sendJson\(res, 200, \{ ok: true, ignored: true \}\);/);
     assert.doesNotMatch(annotate, /chatSessionProjectId\(/, "no tag-only fallback without a Project");
 
-    const qa = routeSource(source, 'url.pathname.startsWith("/api/qa/")', 'url.pathname === "/api/chat")');
+    const qa = routeSource(source, 'url.pathname.startsWith("/api/qa/")', 'url.pathname === "/api/chat"');
     assert.match(qa, /createHttpQaContext\(req, \{ session: getSuperadminSession\(req\), projectId: null \}\)/);
   });
 

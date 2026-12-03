@@ -23,6 +23,8 @@ import { annotateMessage, getProjectInsightRun, listMessages, listSessions, save
 // every host, with leftover global CONTENT_* / DATA_QUERY_* env set (it changes nothing).
 
 const PROJECT_A = "11111111-1111-4111-8111-111111111111";
+const PROJECT_B = "22222222-2222-4222-8222-222222222222";
+const PROJECT_CHAT_PATHS = ["/api/chat", "/api/chat/project-knowledge-base"];
 const KAPAIM_PROJECT = "33333333-3333-4333-8333-333333333333";
 const COMPANY_A = "https://company-a.supabase.test";
 const KAPAIM = "https://kapaim.supabase.test";
@@ -201,6 +203,35 @@ export function registerRequestModeTests(test) {
     assert.equal(modeRouteRefusal(REQUEST_MODE_PROJECT, "/api/messages/m1/annotate"), null);
   });
 
+  test("project mode: both Chat routes bind sessions and run streams to the authenticated Project", async () => {
+    await withServer(async ({ handler, calls }) => {
+      for (const [index, url] of PROJECT_CHAT_PATHS.entries()) {
+        const body = { projectId: PROJECT_A, message: "hello", sourcesEnabled: false, runId: `project-chat-mode-test-${index}` };
+        const start = calls.length;
+        const missing = await request(handler, { url, headers: projectHeaders({ projectId: null }), body });
+        assert.equal(missing.status, 400, url);
+        assert.equal(missing.body.error, "company_db_required", url);
+
+        const wrongSession = await request(handler, {
+          url, headers: projectHeaders(), body: { ...body, sessionId: `bidoc:${PROJECT_B}:s1` }
+        });
+        assert.equal(wrongSession.status, 400, url);
+        assert.equal(wrongSession.body.error, "project_mismatch", url);
+        assert.deepEqual(calls.slice(start), [], `${url} refuses invalid scope before contacting the database`);
+
+        const allowed = await request(handler, {
+          url, headers: projectHeaders(), body: { ...body, sessionId: `bidoc:${PROJECT_A}:s1` }
+        });
+        assert.equal(allowed.status, 200, url);
+        const eventsUrl = `/api/runs/${body.runId}/events`;
+        const otherProject = await request(handler, { method: "GET", url: eventsUrl, headers: projectHeaders({ projectId: PROJECT_B }) });
+        assert.equal(otherProject.status, 404, url);
+        const matchingProject = await request(handler, { method: "GET", url: eventsUrl, headers: projectHeaders() });
+        assert.equal(matchingProject.status, 200, url);
+      }
+    }, { route: companyRoute() });
+  });
+
   test("project mode: a Project request never contacts MAIN across chat, insights, indexing, schedule scan, data query and annotate", async () => {
     await withServer(async ({ handler, calls }) => {
       const steps = [
@@ -343,9 +374,9 @@ export function registerRequestModeTests(test) {
     });
   });
 
-  test("lab mode: a route no mode owns (a new route) has no Company DB to read and is refused without a call", async () => {
+  test("lab mode: Project-only routes are refused without a database call", async () => {
     await withServer(async ({ handler, calls }) => {
-      for (const [method, url] of [["POST", "/api/some-new-route"], ["GET", "/api/some-new-route"], ["POST", "/api/system/restart"]]) {
+      for (const [method, url] of [["POST", "/api/some-new-route"], ["GET", "/api/some-new-route"], ["POST", "/api/system/restart"], ["POST", "/api/chat/project-knowledge-base"]]) {
         const result = await request(handler, { method, url, headers: labHeaders(), body: method === "POST" ? { message: "hi" } : null });
         assert.equal(result.status, 403, `${method} ${url}: ${JSON.stringify(result.body)}`);
         assert.equal(result.body.error, "route_requires_project_mode");
@@ -356,12 +387,14 @@ export function registerRequestModeTests(test) {
 
   test("request modes: no credentials, or a wrong machine secret, is refused before any database call", async () => {
     await withServer(async ({ handler, calls }) => {
-      const none = await request(handler, { url: "/api/chat", headers: { host: "main-agent.test" }, body: { message: "hi" } });
-      assert.equal(none.status, 401);
-      const wrong = await request(handler, { url: "/api/chat", headers: projectHeaders({ secret: "wrong" }), body: { message: "hi" } });
-      assert.equal(wrong.status, 401);
-      const wrongWithCookie = await request(handler, { url: "/api/chat", headers: projectHeaders({ secret: "wrong", extra: { cookie: labCookie() } }), body: { message: "hi" } });
-      assert.equal(wrongWithCookie.status, 401, "a wrong machine secret is never rescued by a session cookie");
+      for (const url of PROJECT_CHAT_PATHS) {
+        const none = await request(handler, { url, headers: { host: "main-agent.test" }, body: { message: "hi" } });
+        assert.equal(none.status, 401, url);
+        const wrong = await request(handler, { url, headers: projectHeaders({ secret: "wrong" }), body: { message: "hi" } });
+        assert.equal(wrong.status, 401, url);
+        const wrongWithCookie = await request(handler, { url, headers: projectHeaders({ secret: "wrong", extra: { cookie: labCookie() } }), body: { message: "hi" } });
+        assert.equal(wrongWithCookie.status, 401, `${url} refuses a wrong machine secret even with a Lab cookie`);
+      }
       const headersOnly = await request(handler, { url: "/api/timeline/events", method: "GET", headers: projectHeaders({ secret: null }) });
       assert.equal(headersOnly.status, 401, "Company DB headers without the secret are not an identity");
       assert.equal(calls.length, 0);
