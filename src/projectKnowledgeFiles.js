@@ -15,11 +15,18 @@ export async function searchProjectKnowledgeFiles({ config, query, topK = 8 }) {
   }
 
   const limit = Math.min(8, Math.max(1, Math.trunc(Number(topK)) || 8));
-  const rows = await contentSupabaseRequest({
-    config,
-    path: "/rest/v1/rpc/search_project_knowledge_files",
-    options: { method: "POST", body: JSON.stringify({ p_project_id: projectId, p_query: query, p_limit: limit }) }
-  });
+  let rows;
+  try {
+    rows = await contentSupabaseRequest({
+      config,
+      path: "/rest/v1/rpc/search_project_knowledge_files",
+      options: { method: "POST", body: JSON.stringify({ p_project_id: projectId, p_query: query, p_limit: limit }) }
+    });
+  } catch (error) {
+    // Company DBs can receive the Knowledge Base migration independently.
+    if (error.upstreamCode === "PGRST202") return [];
+    throw error;
+  }
   const results = [];
   for (const row of rows) {
     if (!sameProjectId(row?.project_id, projectId) || !/^\d+$/.test(String(row.file_id)) ||

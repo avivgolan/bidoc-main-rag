@@ -1063,7 +1063,9 @@ async function supabaseFetch(config, path, options = {}) {
   if (!response.ok) {
     // The Lab dataset is MAIN's copy of a Company DB's tables: not seeded yet (ticket 06) reads as empty.
     if (config.labDataset && isMissingRelationFailure(response.status, data)) throw labDatasetEmptyError();
-    throw new Error(data?.message || `Supabase request failed: ${response.status}`);
+    const error = new Error(data?.message || `Supabase request failed: ${response.status}`);
+    error.upstreamCode = data?.code;
+    throw error;
   }
   return data;
 }

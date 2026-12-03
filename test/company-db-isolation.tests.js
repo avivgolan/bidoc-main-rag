@@ -153,6 +153,7 @@ export function registerCompanyDbIsolationTests(test) {
     };
     const citation = "/api/file-center/knowledge-base/original";
     let matching = true;
+    let rpcAvailable = true;
     await withServer(async ({ handler, calls }) => {
       const scopedPath = "/api/chat/project-knowledge-base";
       const ask = (message, headers = companyHeaders({ extra: { "x-bidoc-knowledge-base-origin": "https://app.bidoc.ai" } })) => request(handler, {
@@ -195,6 +196,16 @@ export function registerCompanyDbIsolationTests(test) {
       assert.deepEqual(empty.body.sources, []);
       assert.ok(!calls.slice(afterMatch).some((call) => call.url.endsWith("/chat/completions")));
 
+      rpcAvailable = false;
+      const beforeUnavailable = calls.length;
+      const unavailable = await ask("Search the Knowledge Base for doors");
+      assert.equal(unavailable.status, 200);
+      assert.match(unavailable.body.answer, /No matching Files/);
+      assert.deepEqual(unavailable.body.sources, []);
+      assert.deepEqual(calls.slice(beforeUnavailable).map(call => new URL(call.url).pathname), [
+        "/rest/v1/rpc/search_project_knowledge_files"
+      ]);
+
       const afterEmpty = calls.length;
       const invalid = await ask("Search the Knowledge Base for doors", companyHeaders({ projectId: PROJECT_B }));
       assert.equal(invalid.status, 400);
@@ -202,7 +213,11 @@ export function registerCompanyDbIsolationTests(test) {
       assert.deepEqual(calls.slice(afterEmpty), []);
     }, {
       route: (call) => {
-        if (call.url.endsWith("/rest/v1/rpc/search_project_knowledge_files")) return jsonResponse(matching ? [member] : []);
+        if (call.url.endsWith("/rest/v1/rpc/search_project_knowledge_files")) {
+          return rpcAvailable
+            ? jsonResponse(matching ? [member] : [])
+            : jsonResponse({ code: "PGRST202", message: "Function missing from schema cache" }, 404);
+        }
         if (call.origin === COMPANY_A) return jsonResponse([{ content: "ORDINARY PROJECT SECRET" }]);
         if (call.url.endsWith("/chat/completions")) {
           return jsonResponse({
