@@ -226,6 +226,30 @@ export function registerMainEvidenceTests(test) {
     assert.doesNotMatch(JSON.stringify(result.payload), /internal_canary|must-not-enter|embedding|tail-canary/);
   });
 
+  test("chat payload keeps multiple passages per reference File inside a tight synthesis budget", () => {
+    const files = Array.from({ length: 8 }, (_, index) => ({
+      source_table: "project_knowledge_files",
+      source_id: String(index),
+      title: `Specification ${index}`,
+      source_url: `https://example.test/file/${index}`,
+      content: `Introduction ${"מבוא ".repeat(300)}`,
+      supporting_passages: [`Fence ${index} ${"גידור ".repeat(250)}`, "Height " + "גובה ".repeat(300)]
+    }));
+    const result = buildCompactMainPayload({
+      retrievalResults: files,
+      toolResults: [{ toolName: "project_knowledge_files", ok: true, data: files }],
+      options: { budgetTokens: 4000 }
+    });
+    assert.equal(result.metrics.within_budget, true);
+    assert.equal(result.metrics.trimmed, true);
+    assert.equal(Object.keys(result.payload.source_map).length, 8, "each revision keeps its own citation despite the shared introduction");
+    for (const record of result.payload.retrieval_context.records) {
+      assert.match(record.evidence_excerpt, /Introduction.*Fence.*Height/s);
+      assert.ok(record.evidence_excerpt.includes(`Fence ${record.record_id} `));
+    }
+    assert.deepEqual(result.payload.tool_results, []);
+  });
+
   test("chat payload enforces the input budget deterministically while preserving source diversity", () => {
     const tables = ["emails", "meetings", "reports", "alerts", "whatsapp"];
     const retrievalResults = Array.from({ length: 30 }, (_, index) => ({

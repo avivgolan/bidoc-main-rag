@@ -209,6 +209,79 @@ const homeConversation = (sessionId) => [
 const contactedMainMemory = (calls) => calls.filter((call) => call.origin === APP_DB && MAIN_MEMORY_PATHS.test(call.url));
 
 export function registerProjectChatHistoryTests(test) {
+  test("ordinary Project chat cites a ready reference File alongside other eligible evidence", async () => {
+    const question = "Which finish and supplier are specified for the lobby panels?";
+    const revision = "a".repeat(64);
+    const appOrigin = "https://app.bidoc.ai";
+    const fileUrl = `${appOrigin}/api/file-center/knowledge-base/original?project_id=${PROJECT_A}&file_id=42&revision=${revision}`;
+    const regularUrl = "https://example.test/lobby-finish";
+    const reply = content => jsonResponse({ choices: [{ finish_reason: "stop", message: { role: "assistant", content } }] });
+    let knowledgeBaseAvailable = true;
+    const route = call => {
+      const path = new URL(call.url).pathname;
+      if (path.endsWith("/rpc/search_project_knowledge_files")) {
+        assert.equal(call.origin, COMPANY_A);
+        assert.equal(call.body.p_project_id, PROJECT_A);
+        if (!knowledgeBaseAvailable) return jsonResponse({ code: "PGRST202", message: "Function not in schema cache" }, 404);
+        return jsonResponse([
+          { project_id: PROJECT_A, file_id: 42, revision, title: "Panel schedule", content: "The supplier is Ember.", score: 1 },
+          { project_id: PROJECT_A, file_id: 42, revision, title: "Panel schedule", content: "The approved gauge is 4 mm.", score: 0.75 },
+          { project_id: PROJECT_B, file_id: 12, revision, title: "Elsewhere", content: "UNRELATED PROJECT TEXT", score: 1 }
+        ]);
+      }
+      if (path.endsWith("/rpc/hybrid_match_data_index")) {
+        return jsonResponse([{ id: 42, source_table: "meetings", source_id: "1", title: "Finish decision", content: "The chosen finish is brass.", source_url: regularUrl }]);
+      }
+      if (isClassifierCall(call)) return reply(JSON.stringify({ type: "RAG", tool_hint: "none", standalone_query: question }));
+      if (isOpenRouterChat(call)) {
+        const payload = safeJson(call.body.messages.at(-1).content);
+        if (payload?.candidates) return reply(JSON.stringify({ ranked: [] }));
+        if (payload?.source_map) {
+          const ref = Object.entries(payload.source_map).find(([, source]) => source.url === fileUrl);
+          const regular = Object.entries(payload.source_map).find(([, source]) => source.url === regularUrl);
+          return reply(ref && regular ? `The supplier is Ember. [Source: ${ref[0]}] The chosen finish is brass. [Source: ${regular[0]}]` : "Only one source.");
+        }
+        if (callText(call).includes(fileUrl) && callText(call).includes(regularUrl)) {
+          return reply(`The supplier is Ember. [Panel schedule](${fileUrl}) The chosen finish is brass. [Finish decision](${regularUrl})`);
+        }
+        return reply("{}");
+      }
+      return null;
+    };
+    await withServer(async ({ handler, calls }) => {
+      const { status, body } = await chat(handler, {
+        message: question, sessionId: `bidoc:${PROJECT_A}:ordinary-kb`,
+        headers: companyHeaders({ extra: { "x-bidoc-knowledge-base-origin": appOrigin, "x-hybrid-rpc-name": "hybrid_match_data_index" } })
+      });
+      assert.equal(status, 200);
+      const urls = body.sources.map(source => source.url);
+      assert.ok(urls.includes(fileUrl), "the original ready File should be a source");
+      assert.equal(body.sources.find(source => source.url === fileUrl).type, "document");
+      assert.ok(urls.includes(regularUrl), "ordinary Project evidence should still be available");
+      assert.ok(body.answer.includes(fileUrl), "the answer should cite the revision that supports it");
+      const modelInputs = calls.filter(isOpenRouterChat).map(callText).join("\n");
+      const payloads = calls.filter(isOpenRouterChat).map(call => safeJson(call.body.messages.at(-1).content)).filter(Boolean);
+      const rerank = payloads.find(payload => payload.candidates);
+      const reference = rerank.candidates.find(candidate => candidate.text.includes("The supplier is Ember"));
+      assert.ok(reference.text.includes("The approved gauge is 4 mm."), "the reranker ranks each File on all of its selected passages");
+      const main = payloads.find(payload => payload.retrieval_results || payload.retrieval_context);
+      assert.match(JSON.stringify(main.retrieval_results || main.retrieval_context.records), /The approved gauge is 4 mm/);
+      assert.equal(urls.filter(url => url === fileUrl).length, 1);
+      assert.match(modelInputs, /The supplier is Ember/);
+      assert.match(modelInputs, /The chosen finish is brass/);
+      assert.doesNotMatch(modelInputs, /UNRELATED PROJECT TEXT/);
+
+      knowledgeBaseAvailable = false;
+      const next = await chat(handler, {
+        message: question, sessionId: `bidoc:${PROJECT_A}:ordinary-kb-unavailable`,
+        headers: companyHeaders({ extra: { "x-bidoc-knowledge-base-origin": appOrigin, "x-hybrid-rpc-name": "hybrid_match_data_index" } })
+      });
+      assert.equal(next.status, 200);
+      assert.ok(next.body.sources.some(source => source.url === regularUrl));
+      assert.ok(!next.body.sources.some(source => source.url === fileUrl), "prior results must not grant access to a File");
+    }, { route });
+  });
+
   test("project chat history: BiDoc's roles map to turns, the in-flight question and error bubbles are dropped", () => {
     const rows = [
       { role: "human", content: "first question" },

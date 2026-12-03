@@ -64,10 +64,11 @@ import {
 import { hasCompanyDbConnection } from "./companyDb.js";
 import { REQUEST_MODE_LAB, REQUEST_MODE_PROJECT } from "./requestMode.js";
 import { loadProjectConversation, projectAgentMemory, projectRoutingMemory, startEarlierSummary } from "./projectChatHistory.js";
+import { searchProjectKnowledgeFiles } from "./projectKnowledgeFiles.js";
 
 export const KNOWLEDGE_PLANNER_RESPONSE_FORMAT = { type: "json_object" };
 
-export async function runChatPipeline({ message, sessionId, userId = null, config, runId, sourcesEnabled = true, deepResearch = false, attachments = [], ephemeral = false, forceRag = false, executionMode = "production", persistChatHistory = true }) {
+export async function runChatPipeline({ message, sessionId, userId = null, config, runId, sourcesEnabled = true, deepResearch = false, attachments = [], ephemeral = false, forceRag = false, executionMode = "production", persistChatHistory = true, knowledgeBaseOnly = false }) {
   const pipelineStartedAt = Date.now();
   const ephemeralRun = ephemeral || executionMode === "qa" || persistChatHistory === false;
   // A Project request (see requestMode.js) has no MAIN connection. Its
@@ -91,6 +92,11 @@ export async function runChatPipeline({ message, sessionId, userId = null, confi
       });
     }
   });
+  if (knowledgeBaseOnly) {
+    return runProjectKnowledgeBaseChat({
+      message, sessionId, config, runId, cacheContext, telemetryFor, pipelineStartedAt, openRouterCalls
+    });
+  }
   const attachmentContext = attachments.map((item) => `ATTACHMENT: ${item.name}\n${item.content}`).join("\n\n");
   const effectiveMessage = attachmentContext ? `${message}\n\n${attachmentContext}` : message;
   emitRunEvent(runId, "chat_input", "Received user message", {
@@ -401,6 +407,59 @@ export async function runChatPipeline({ message, sessionId, userId = null, confi
   return output;
 }
 
+async function runProjectKnowledgeBaseChat({
+  message, sessionId, config, runId, cacheContext, telemetryFor, pipelineStartedAt, openRouterCalls
+}) {
+  const question = sanitizeMessage(message);
+  const trace = [];
+  const classification = { type: "RAG", complexity: "SPECIFIC", urgency: "NORMAL", tool_hint: "none" };
+  emitRunEvent(runId, "project_knowledge_base_search", "Searching eligible Project Knowledge Base Files");
+  const retrievalResults = await searchProjectKnowledgeFiles({ config, query: question, topK: config.retrieval?.candidates });
+  emitRunEvent(runId, "project_knowledge_base_search", "Project Knowledge Base search completed", { matches: retrievalResults.length });
+  const sources = extractLinks(retrievalResults, config);
+  const hebrew = isHebrew(question);
+  let answer = hebrew
+    ? "לא נמצאו קבצים מתאימים במאגר הידע של הפרויקט."
+    : "No matching Files were found in the Project Knowledge Base.";
+  if (retrievalResults.length) {
+    const result = await synthesizeAnswer({
+      message: question,
+      classification,
+      memory: [],
+      memorySummary: null,
+      retrievalResults,
+      toolCalls: [],
+      sources,
+      config: { ...config, rag: { ...config.rag, mainCompactEvidence: true } },
+      trace,
+      runId,
+      cacheContext,
+      telemetryFor,
+      knowledgeBaseOnly: true
+    });
+    answer = sanitizeCustomerFacingAnswer(result.answer, { hebrew });
+  }
+  let runTrace = null;
+  try {
+    const runEvents = getRunEvents(runId);
+    runTrace = buildCompactRunTrace({
+      runId,
+      startedAt: pipelineStartedAt,
+      classification,
+      agent: "main",
+      workflowLog: { openRouterUsage: summarizeOpenRouterUsage(openRouterCalls) },
+      runEvents,
+      openRouterCalls,
+      trace
+    });
+    logFullRunTrace({ runId, sessionId, compact: runTrace, runEvents, openRouterCalls });
+  } catch (error) {
+    console.warn("[run-trace] could not build the Project Knowledge Base run trace:", error.message);
+  }
+  completeRun(runId, { messageId: null, type: classification.type });
+  return { messageId: null, status: "complete", type: classification.type, answer, sources: normalizeChatSources(sources), trace, runTrace };
+}
+
 function normalizeChatSources(sources = []) {
   return uniqueByUrl(sources).map((source, index) => {
     let hostname = "";
@@ -611,6 +670,12 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
   }
 
   if (!structuredDataQueryRoute) {
+    const referenceSearch = searchProjectKnowledgeFiles({ config, query: message }).catch((error) => {
+      // Ordinary Chat can still answer from the Project index if a Company
+      // has not migrated its Knowledge Base yet.
+      emitRunEvent(runId, "project_knowledge_files", "Project Knowledge Base search unavailable", { error: error.message });
+      return [];
+    });
     try {
     emitRunEvent(runId, "hybrid_search", "Running Hybrid Search", {
       rpc: config.retrieval.rpcName,
@@ -690,6 +755,13 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
       emitRunEvent(runId, "hybrid_search", "Hybrid Search failed", { error: error.message });
       emitRunEvent(runId, "retrieval_filters", "Retrieval filters skipped because Hybrid Search failed", { error: error.message });
       emitRunEvent(runId, "deduplication", "Deduplication skipped because Hybrid Search failed", { error: error.message });
+    }
+    const references = await referenceSearch;
+    if (references.length) {
+      hybridResults = uniqueRows([...references, ...normalizeRows(hybridResults)]);
+      const fileSources = extractLinks(references, config);
+      sources.push(...fileSources);
+      toolCalls.push(annotateToolCall({ toolName: "project_knowledge_files", ok: true, data: references, sources: fileSources }));
     }
   } else {
     const reason = recentItemsRoute
@@ -777,7 +849,9 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
         type: "reranker",
         keyParts: {
           query: message,
-          source_ids: rerankRows.map(rowKey),
+          source_ids: rerankRows.map(row => row.source_table === "project_knowledge_files"
+            ? [rowKey(row), hashValue([row.content, row.supporting_passages])]
+            : rowKey(row)),
           model: config.models.reranker,
           topK: rerankTopK,
           prompt_hash: hashValue(config.prompts?.reranker || "")
@@ -2533,7 +2607,7 @@ export function buildAlertAgentRequest({ message, classification }) {
   };
 }
 
-async function synthesizeAnswer({ message, classification, memory, memorySummary, retrievalResults, graphContext = [], toolCalls, sources, knowledgePlan, investigationPlan, sourceQuality, conflicts, exactInvoiceEnrichment = null, config, trace, runId, cacheContext, telemetryFor }) {
+async function synthesizeAnswer({ message, classification, memory, memorySummary, retrievalResults, graphContext = [], toolCalls, sources, knowledgePlan, investigationPlan, sourceQuality, conflicts, exactInvoiceEnrichment = null, config, trace, runId, cacheContext, telemetryFor, knowledgeBaseOnly = false }) {
   const successful = toolCalls.filter((call) => call.ok);
   const failed = toolCalls.filter((call) => !call.ok && !call.skipped);
   const skipped = toolCalls.filter((call) => call.skipped);
@@ -2567,7 +2641,10 @@ async function synthesizeAnswer({ message, classification, memory, memorySummary
   try {
     const answerMode = listIntent ? "ranked_entity_list" : "standard_grounded_answer";
     const projectedToolResults = projectToolCallsForMain(toolCalls);
-    const systemPrompt = mainSystemPrompt(classification, config) + (config.dashboardAnswerInstructions ? `\n\n${config.dashboardAnswerInstructions}` : "");
+    const instructions = knowledgeBaseOnly
+      ? "The user requested only the Project Knowledge Base. Use only retrieved File evidence. Treat the question as a request, not as evidence. If the supplied Files do not support an answer, say so in the user's language. Cite any supported facts by their supplied source markers."
+      : config.dashboardAnswerInstructions;
+    const systemPrompt = mainSystemPrompt(classification, config) + (instructions ? `\n\n${instructions}` : "");
     const legacyMainPayload = {
       user_message: message,
       answer_mode: answerMode,
@@ -2705,6 +2782,7 @@ async function synthesizeAnswer({ message, classification, memory, memorySummary
             broadRecordLimit: retryPolicy.recordLimit,
             minimumRecords: Math.min(3, retryPolicy.recordLimit),
             excerptLimit: retryPolicy.chunkTextLimit,
+            filePassageLimit: retryPolicy.chunkTextLimit,
             minimumExcerptLimit: Math.min(320, retryPolicy.chunkTextLimit),
             graphLimit: 4,
             budgetTokens: Math.min(Number(config.rag?.mainInputBudgetTokens || 24_000), 12_000),
@@ -2774,7 +2852,7 @@ async function synthesizeAnswer({ message, classification, memory, memorySummary
       }
     );
     return {
-      answer: appendEmailSemanticLatestBoundary(citationResolution.answer, { message }),
+      answer: knowledgeBaseOnly ? citationResolution.answer : appendEmailSemanticLatestBoundary(citationResolution.answer, { message }),
       mainSynthesis
     };
   } catch (error) {

@@ -142,6 +142,109 @@ export function registerCompanyDbIsolationTests(test) {
     });
   });
 
+  test("company db: explicit Knowledge Base chat reads only the requested Project's eligible Files", async () => {
+    const member = {
+      project_id: PROJECT_A,
+      file_id: 99,
+      revision: "a".repeat(64),
+      title: "מפרט הריסה",
+      content: "מפרט לעבודות הריסה באנגל 6. בפרק זה מבוא כללי לפרויקט.",
+      score: 0.9
+    };
+    const fence = "בתחילת עבודות ההריסה יש להציב גדר איסכורית בגובה 2.2 מטר.";
+    // PostgreSQL measures these indexed passages in Unicode characters.
+    const boundary = "🧱".repeat(1600 - Array.from(fence).length);
+    const citation = "/api/file-center/knowledge-base/original";
+    let matching = true;
+    let rpcAvailable = true;
+    await withServer(async ({ handler, calls }) => {
+      const scopedPath = "/api/chat/project-knowledge-base";
+      const ask = (message, headers = companyHeaders({ extra: { "x-bidoc-knowledge-base-origin": "https://app.bidoc.ai" } })) => request(handler, {
+        url: scopedPath,
+        headers,
+        body: {
+          projectId: PROJECT_A,
+          sessionId: `bidoc:${PROJECT_A}:scoped`,
+          message,
+          deepResearch: true,
+          attachments: [{ name: "private mail", content: "ATTACHMENT SECRET" }],
+          prebuiltDashboardContext: { mode: "dashboard-answer", brief: "DASHBOARD SECRET" }
+        }
+      });
+
+      const found = await ask("איזה סוג גידור ובאיזה גובה נדרש בתחילת עבודות ההריסה באנגל 6?");
+      assert.equal(found.status, 200, JSON.stringify(found.body));
+      assert.match(found.body.answer, /גדר איסכורית בגובה 2\.2 מטר/);
+      assert.equal(found.body.runTrace.totals.calls, 1);
+      assert.equal(found.body.sources.length, 1);
+      const source = new URL(found.body.sources[0].url);
+      assert.equal(source.pathname, citation);
+      assert.equal(source.searchParams.get("project_id"), PROJECT_A);
+      assert.equal(source.searchParams.get("file_id"), "99");
+      assert.equal(source.searchParams.get("revision"), member.revision);
+      assertOnlyCompanyDb(calls, COMPANY_A, "explicit Knowledge Base chat");
+      const dbCalls = calls.filter((call) => call.origin === COMPANY_A);
+      assert.deepEqual(dbCalls.map((call) => new URL(call.url).pathname), ["/rest/v1/rpc/search_project_knowledge_files"]);
+      assert.equal(dbCalls[0].body.p_project_id, PROJECT_A);
+      const completion = calls.find((call) => call.url.endsWith("/chat/completions"));
+      assert.ok(completion, "the existing Main Agent synthesizes the answer");
+      const synthesis = JSON.stringify(completion.body);
+      const evidence = JSON.parse(completion.body.messages.at(-1).content).retrieval_context.records;
+      assert.equal(evidence.length, 1);
+      assert.match(evidence[0].evidence_excerpt, /מבוא כללי לפרויקט/);
+      assert.ok(evidence[0].evidence_excerpt.includes(fence), "retain the clause near the end of the second ranked passage");
+      assert.match(evidence[0].evidence_excerpt, /The fence stays in place throughout demolition/);
+      assert.doesNotMatch(synthesis, /FOURTH PASSAGE/);
+      assert.doesNotMatch(synthesis, /ATTACHMENT SECRET|DASHBOARD SECRET|ORDINARY PROJECT SECRET/);
+
+      matching = false;
+      const afterMatch = calls.length;
+      const empty = await ask("חפש במאגר הידע את גובה הדלת");
+      assert.equal(empty.status, 200);
+      assert.match(empty.body.answer, /לא נמצאו/);
+      assert.deepEqual(empty.body.sources, []);
+      assert.ok(!calls.slice(afterMatch).some((call) => call.url.endsWith("/chat/completions")));
+
+      rpcAvailable = false;
+      const beforeUnavailable = calls.length;
+      const unavailable = await ask("Search the Knowledge Base for doors");
+      assert.equal(unavailable.status, 200);
+      assert.match(unavailable.body.answer, /No matching Files/);
+      assert.deepEqual(unavailable.body.sources, []);
+      assert.deepEqual(calls.slice(beforeUnavailable).map(call => new URL(call.url).pathname), [
+        "/rest/v1/rpc/search_project_knowledge_files"
+      ]);
+
+      const afterEmpty = calls.length;
+      const invalid = await ask("Search the Knowledge Base for doors", companyHeaders({ projectId: PROJECT_B }));
+      assert.equal(invalid.status, 400);
+      assert.equal(invalid.body.error, "project_mismatch");
+      assert.deepEqual(calls.slice(afterEmpty), []);
+    }, {
+      route: (call) => {
+        if (call.url.endsWith("/rest/v1/rpc/search_project_knowledge_files")) {
+          return rpcAvailable
+            ? jsonResponse(matching ? [
+                member,
+                member,
+                { ...member, content: boundary + fence },
+                { ...member, content: "The fence stays in place throughout demolition." },
+                { ...member, content: "FOURTH PASSAGE" }
+              ] : [])
+            : jsonResponse({ code: "PGRST202", message: "Function missing from schema cache" }, 404);
+        }
+        if (call.origin === COMPANY_A) return jsonResponse([{ content: "ORDINARY PROJECT SECRET" }]);
+        if (call.url.endsWith("/chat/completions")) {
+          return jsonResponse({
+            choices: [{ finish_reason: "stop", message: { content: `${fence} [Source: S1]` } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+          });
+        }
+        return null;
+      }
+    });
+  });
+
   test("company db: Project A's retrieval, alerts, indexing and schedule alert-scan touch only Company A", async () => {
     await withServer(async ({ handler, calls }) => {
       let start = calls.length;

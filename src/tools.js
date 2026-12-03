@@ -47,6 +47,7 @@ export function extractLinks(value, config = null) {
       seen.add(url);
       out.push({
         url,
+        ...(row.source_table === "project_knowledge_files" ? { type: "document" } : {}),
         label: row.title || "צפייה במקור",
         title: row.title || null,
         date: extractPrimaryDate(row)
