@@ -114,7 +114,7 @@ export async function generateRootCauseHypotheses({ config, patterns = [], clust
     try {
       const content = await chatCompletion({
         apiKey: config.openRouterApiKey,
-        model: config.models?.lite || config.models?.classifier || "openai/gpt-4o-mini",
+        model: config.models?.lite || config.models?.classifier || "openai/gpt-6-luna",
         temperature: 0.1,
         maxTokens: 1200,
         timeoutMs: 45_000,

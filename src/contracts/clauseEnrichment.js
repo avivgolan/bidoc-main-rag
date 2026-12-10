@@ -191,7 +191,7 @@ export async function runContractsClauseEnrichment({
   const policyVersion = boundedVersion(enrichmentPolicyVersion, "enrichmentPolicyVersion");
   const normalizedPromptVersion = boundedVersion(promptVersion, "promptVersion");
   const tags = normalizeControlledTags(controlledTags);
-  const model = boundedVersion(modelVersion || stageSettings.model || config?.models?.lite || config?.models?.main || "openai/gpt-4o-mini", "modelVersion");
+  const model = boundedVersion(modelVersion || stageSettings.model || config?.models?.lite || config?.models?.main || "openai/gpt-6-luna", "modelVersion");
   const enrichmentGeneration = createContractsClauseEnrichmentGeneration({
     enrichmentPolicyVersion: policyVersion,
     promptVersion: normalizedPromptVersion,

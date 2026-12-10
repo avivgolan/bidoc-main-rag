@@ -6350,7 +6350,7 @@ test("chatCompletion forwards advanced model settings to OpenRouter", async () =
       ok: true,
       json: async () => ({
         id: "gen-test-123",
-        model: "openai/gpt-4o-mini",
+        model: "fixture/model",
         choices: [{ finish_reason: "stop", native_finish_reason: "stop", message: { content: "ok" } }],
         usage: {
           prompt_tokens: 12,
@@ -6366,7 +6366,7 @@ test("chatCompletion forwards advanced model settings to OpenRouter", async () =
   try {
     const answer = await chatCompletion({
       apiKey: "sk-test",
-      model: "openai/gpt-4o-mini",
+      model: "fixture/model",
       messages: [{ role: "user", content: "hello" }],
       temperature: 0.42,
       maxTokens: 1234,
@@ -6395,7 +6395,7 @@ test("chatCompletion forwards advanced model settings to OpenRouter", async () =
     assert.equal(telemetry[0].step, "classifier");
     assert.equal(telemetry[0].call_id, "classifier_1");
     assert.equal(telemetry[0].generation_id, "gen-test-123");
-    assert.equal(telemetry[0].actual_model, "openai/gpt-4o-mini");
+    assert.equal(telemetry[0].actual_model, "fixture/model");
     assert.equal(telemetry[0].prompt_tokens, 12);
     assert.equal(telemetry[0].completion_tokens, 4);
     assert.equal(telemetry[0].total_tokens, 16);

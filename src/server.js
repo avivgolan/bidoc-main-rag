@@ -1,3 +1,4 @@
+import { replaceRetiringModel } from "./openrouter-models.js";
 import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -1191,7 +1192,7 @@ async function handleApi(req, res, url) {
   if (req.method === "GET" && url.pathname === "/api/openrouter/models") {
     try {
       const models = await listOpenRouterModels({ apiKey: modeConfig(req).openRouterApiKey });
-      return sendJson(res, 200, { models, fallback: false });
+      return sendJson(res, 200, { models: models.filter(({ id }) => replaceRetiringModel(id) === id), fallback: false });
     } catch (error) {
       return sendJson(res, 200, { models: fallbackOpenRouterModels(), fallback: true, error: error.message });
     }
@@ -4408,7 +4409,7 @@ async function runConnectionDiagnostics(cfg, { ids = [] } = {}) {
     if (!cfg.openRouterApiKey) throw new Error("OPENROUTER_API_KEY is missing");
     const answer = await chatCompletion({
       apiKey: cfg.openRouterApiKey,
-      model: cfg.models.classifier || "openai/gpt-4o-mini",
+      model: cfg.models.classifier || "openai/gpt-6-luna",
       temperature: 0,
       maxTokens: 16,
       messages: [
@@ -4784,10 +4785,9 @@ function parseArray(value) {
 
 function fallbackOpenRouterModels() {
   return [
-    "openai/gpt-4o",
-    "openai/gpt-4o-mini",
-    "openai/gpt-4.1",
-    "openai/gpt-4.1-mini",
+    "openai/gpt-6.1-terra",
+    "openai/gpt-6-luna",
+    "openai/gpt-6.2-sol",
     "openai/o3-mini",
     "anthropic/claude-3.5-sonnet",
     "anthropic/claude-3.7-sonnet",

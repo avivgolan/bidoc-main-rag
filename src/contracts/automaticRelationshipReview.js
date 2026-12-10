@@ -22,7 +22,7 @@ export async function reviewAutomaticRelationshipBatch({ items, config, chatComp
     throw new ContractsAgentError("contracts_automatic_review_batch_invalid", "Automatic review requires 1 to 4 relationships.", 400);
   }
   const model = config?.contractsAgent?.relationships?.verifierModel
-    || config?.contractsAgent?.relationships?.model || config?.models?.main || "openai/gpt-4o";
+    || config?.contractsAgent?.relationships?.model || config?.models?.main || "openai/gpt-6.1-terra";
   if (!config?.openRouterApiKey || config?.contractsAgent?.enabled === false
       || config?.contractsAgent?.relationships?.enabled === false) {
     throw new ContractsAgentError("contracts_automatic_review_unavailable", "The Contracts relationship reviewer is unavailable.", 503);

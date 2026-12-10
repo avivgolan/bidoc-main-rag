@@ -81,8 +81,8 @@ export function contractsClausePersistenceIdentity(config = {}, { useLiteModel =
   const enrichment = createContractsClauseEnrichmentGeneration({
     modelVersion: String(
       config.contractsAgent?.enrichment?.model || (useLiteModel
-        ? config.models?.lite || config.models?.main || "openai/gpt-4o-mini"
-        : config.models?.main || config.models?.lite || "openai/gpt-4o")
+        ? config.models?.lite || config.models?.main || "openai/gpt-6-luna"
+        : config.models?.main || config.models?.lite || "openai/gpt-6.1-terra")
     )
   });
   return { parser, enrichment };
@@ -262,8 +262,8 @@ export async function runContractsClausePersistence({
     config,
     ...(r6Catalog ? { controlledTags: r6Catalog.tags } : {}),
     modelVersion: config.contractsAgent?.enrichment?.model || (r6Enabled
-      ? config.models?.lite || config.models?.main || "openai/gpt-4o-mini"
-      : config.models?.main || config.models?.lite || "openai/gpt-4o"),
+      ? config.models?.lite || config.models?.main || "openai/gpt-6-luna"
+      : config.models?.main || config.models?.lite || "openai/gpt-6.1-terra"),
     deadlineAt,
     signal
   });

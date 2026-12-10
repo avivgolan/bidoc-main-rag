@@ -73,3 +73,45 @@ test("drops json_object when the model rejects that response format", async () =
     globalThis.fetch = originalFetch;
   }
 });
+
+test("sends the replacement for a saved retiring model with compatible parameters", async (context) => {
+  const requests = [];
+  context.mock.method(globalThis, "fetch", async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    return okCompletion();
+  });
+  for (const model of ["openai/gpt-4o-mini-2024-07-18", "openai/gpt-4o", "openai/gpt-5-2025-08-07"]) {
+    await chatCompletion({
+      apiKey: "sk-test",
+      model,
+      messages: [{ role: "user", content: "Return JSON." }],
+      maxTokens: 500,
+      temperature: 0.2,
+      responseFormat: { type: "json_object" }
+    });
+  }
+  assert.deepEqual(requests.map(({ model, reasoning }) => [model, reasoning.effort]), [
+    ["openai/gpt-6-luna", "none"],
+    ["openai/gpt-6.1-terra", "none"],
+    ["openai/gpt-6.2-sol", "low"]
+  ]);
+  for (const body of requests) {
+    assert.equal(body.temperature, undefined);
+    assert.equal(body.max_tokens, 500);
+    assert.equal(body.response_format.type, "json_object");
+  }
+});
+
+test("retrieves evidence for a Drive upload follow-up even with an exact-query hint", async () => {
+  const { classifyDataQueryCapability } = await import("../src/subagents/dataQuery.js");
+  const { shouldBypassGenericRetrieval } = await import("../src/agent.js");
+  for (const message of [
+    "מה הקובץ האחרון שהועלה לגוגל דרייב?",
+    "מתי הועלה קובץ ה-JPEG לגוגל דרייב?",
+    "When was the latest file uploaded to Google Drive?"
+  ]) {
+    const routing = classifyDataQueryCapability(message, { hasDataQueryHint: true });
+    assert.equal(routing.supported, false);
+    assert.equal(shouldBypassGenericRetrieval({ message, classification: { type: "RAG" }, routing }), false);
+  }
+});

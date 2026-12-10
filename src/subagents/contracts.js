@@ -248,7 +248,7 @@ export async function extractContractsModelDraft({
 } = {}) {
   const selectedSegments = selectContractExtractionSegments(segments);
   const extractionSettings = config?.contractsAgent?.extraction || {};
-  const model = extractionSettings.primaryModel || config.models?.main || "openai/gpt-4o";
+  const model = extractionSettings.primaryModel || config.models?.main || "openai/gpt-6.1-terra";
   const configuredRetryModel = String(extractionSettings.retryModel || config.models?.lite || "").trim();
   const retryModel = configuredRetryModel && configuredRetryModel !== model ? configuredRetryModel : model;
   const mainSettings = config.ai?.main || {};
