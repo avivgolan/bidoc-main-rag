@@ -217,7 +217,7 @@ export function registerSettingsFromMetaTests(test) {
       assert.equal(chat.status, 200, JSON.stringify(chat.body).slice(0, 300));
       const used = calls.slice(start);
       assert.ok(openRouterModels(used).includes("meta/classifier"), `the classifier ran on the Meta model (${openRouterModels(used)})`);
-      assert.ok(!openRouterModels(used).includes("openai/gpt-4o-mini") || openRouterModels(calls).includes("meta/lite") || true);
+      assert.ok(!openRouterModels(used).includes("openai/gpt-6-luna") || openRouterModels(calls).includes("meta/lite") || true);
       assert.deepEqual(touchesMainSettings(calls), [], "MAIN's agent_settings is never read or written");
     });
   });
@@ -255,8 +255,8 @@ export function registerSettingsFromMetaTests(test) {
     await withMeta({ readStatus: 503, loaded: false }, async ({ handler, calls, warnings }) => {
       await reloadSettingsFromDb();
       const cfg = getConfig();
-      assert.equal(cfg.models.main, "openai/gpt-4o");
-      assert.equal(cfg.models.classifier, "openai/gpt-4o-mini");
+      assert.equal(cfg.models.main, "openai/gpt-6.1-terra");
+      assert.equal(cfg.models.classifier, "openai/gpt-6-luna");
       assert.equal(cfg.retrieval.candidates, 40);
       assert.equal(cfg.timezone, "Asia/Jerusalem");
       assert.equal(cfg.contracts.storageBucket, "");
@@ -293,13 +293,13 @@ export function registerSettingsFromMetaTests(test) {
     await withMeta({ env: { META_SUPABASE_URL: "", META_SUPABASE_SERVICE_ROLE_KEY: "" }, loaded: false }, async ({ calls, warnings }) => {
       await reloadSettingsFromDb();
       assert.equal(calls.length, 0);
-      assert.equal(getConfig().models.main, "openai/gpt-4o");
+      assert.equal(getConfig().models.main, "openai/gpt-6.1-terra");
       assert.ok(warnings.some((line) => /not both set/.test(line)), warnings.join("\n"));
     });
     await withMeta({ row: undefined, loaded: false }, async ({ calls, warnings }) => {
       await reloadSettingsFromDb();
       assert.deepEqual(hosts(calls), [META_DB]);
-      assert.equal(getConfig().models.main, "openai/gpt-4o");
+      assert.equal(getConfig().models.main, "openai/gpt-6.1-terra");
       assert.ok(warnings.some((line) => /no main-agent settings row yet/.test(line)), warnings.join("\n"));
     });
   });

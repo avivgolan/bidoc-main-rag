@@ -1,3 +1,4 @@
+import { replaceRetiringModel } from "./openrouter-models.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -106,9 +107,9 @@ const BUILT_IN_SETTINGS_PRESETS = [
     description: "High-quality configuration with broader retrieval and larger answer budgets.",
     settings: {
       models: {
-        main: "openai/gpt-4o",
-        knowledgePlanner: "openai/gpt-4o",
-        qa: "openai/gpt-4o"
+        main: "openai/gpt-6.1-terra",
+        knowledgePlanner: "openai/gpt-6.1-terra",
+        qa: "openai/gpt-6.1-terra"
       },
       retrieval: {
         candidates: 30,
@@ -134,7 +135,7 @@ const BUILT_IN_SETTINGS_PRESETS = [
       },
       subagents: {
         alert: {
-          model: "openai/gpt-4o-mini"
+          model: "openai/gpt-6-luna"
         }
       }
     }
@@ -145,9 +146,9 @@ const BUILT_IN_SETTINGS_PRESETS = [
     description: "Balanced cost and quality profile for regular day-to-day work.",
     settings: {
       models: {
-        main: "openai/gpt-4o-mini",
-        knowledgePlanner: "openai/gpt-4o-mini",
-        qa: "openai/gpt-4o-mini"
+        main: "openai/gpt-6-luna",
+        knowledgePlanner: "openai/gpt-6-luna",
+        qa: "openai/gpt-6-luna"
       },
       retrieval: {
         candidates: 25,
@@ -173,7 +174,7 @@ const BUILT_IN_SETTINGS_PRESETS = [
       },
       subagents: {
         alert: {
-          model: "openai/gpt-4o-mini"
+          model: "openai/gpt-6-luna"
         }
       }
     }
@@ -184,9 +185,9 @@ const BUILT_IN_SETTINGS_PRESETS = [
     description: "Lean and cheaper preset for quick experiments and lower-cost checks.",
     settings: {
       models: {
-        main: "openai/gpt-4o-mini",
-        knowledgePlanner: "openai/gpt-4o-mini",
-        qa: "openai/gpt-4o-mini"
+        main: "openai/gpt-6-luna",
+        knowledgePlanner: "openai/gpt-6-luna",
+        qa: "openai/gpt-6-luna"
       },
       retrieval: {
         candidates: 15,
@@ -212,7 +213,7 @@ const BUILT_IN_SETTINGS_PRESETS = [
       },
       subagents: {
         alert: {
-          model: "openai/gpt-4o-mini"
+          model: "openai/gpt-6-luna"
         }
       }
     }
@@ -617,15 +618,15 @@ export function getConfig(settingsOverride = null) {
     // are cited without a link, same as before.
     bidocWebAppUrl: trimSlash(process.env.BIDOC_WEB_APP_URL || ""),
     models: {
-      classifier: settings.models?.classifier || process.env.CLASSIFIER_MODEL || "openai/gpt-4o-mini",
-      knowledgePlanner: settings.models?.knowledgePlanner || process.env.KNOWLEDGE_PLANNER_MODEL || settings.models?.main || process.env.MAIN_MODEL || "openai/gpt-4o",
-      main: settings.models?.main || process.env.MAIN_MODEL || "openai/gpt-4o",
-      lite: settings.models?.lite || process.env.LITE_MODEL || "openai/gpt-4o-mini",
+      classifier: replaceRetiringModel(settings.models?.classifier || process.env.CLASSIFIER_MODEL || "openai/gpt-6-luna"),
+      knowledgePlanner: replaceRetiringModel(settings.models?.knowledgePlanner || process.env.KNOWLEDGE_PLANNER_MODEL || settings.models?.main || process.env.MAIN_MODEL || "openai/gpt-6.1-terra"),
+      main: replaceRetiringModel(settings.models?.main || process.env.MAIN_MODEL || "openai/gpt-6.1-terra"),
+      lite: replaceRetiringModel(settings.models?.lite || process.env.LITE_MODEL || "openai/gpt-6-luna"),
       // Locked: stored embeddings must keep matching, so the embedding model is env only and never
       // read from (or written to) the settings.
       embedding: process.env.EMBEDDING_MODEL || "openai/text-embedding-3-large",
-      reranker: settings.models?.reranker || process.env.RERANKER_MODEL || "openai/gpt-4o-mini",
-      qa: settings.models?.qa || process.env.QA_MODEL || settings.models?.main || process.env.MAIN_MODEL || "openai/gpt-4o"
+      reranker: replaceRetiringModel(settings.models?.reranker || process.env.RERANKER_MODEL || "openai/gpt-6-luna"),
+      qa: replaceRetiringModel(settings.models?.qa || process.env.QA_MODEL || settings.models?.main || process.env.MAIN_MODEL || "openai/gpt-6.1-terra")
     },
     prompts: {
       ...defaultPrompts(),

@@ -233,7 +233,7 @@ export async function runContractsSemanticRelationshipPreview({
   }
   const policyVersion = boundedVersion(relationshipPolicyVersion, "relationshipPolicyVersion");
   const normalizedPromptVersion = boundedVersion(promptVersion, "promptVersion");
-  const model = boundedVersion(modelVersion || r4Settings.model || config?.models?.main || "openai/gpt-4o", "modelVersion");
+  const model = boundedVersion(modelVersion || r4Settings.model || config?.models?.main || "openai/gpt-6.1-terra", "modelVersion");
   const verifierModel = boundedVersion(r4Settings.verifierModel || model, "verifierModel");
   const maxCandidates = boundedInteger(r4Settings.maxCandidates, 1, MAX_CANDIDATES, DEFAULT_MAX_CANDIDATES);
   const candidates = buildContractsSemanticRelationshipCandidates({ preview, maxCandidates });

@@ -388,7 +388,7 @@ export async function analyzeContractsDecisionAutoReview({
       503
     );
   }
-  const modelVersion = settings.model || config.models?.main || "openai/gpt-4o";
+  const modelVersion = settings.model || config.models?.main || "openai/gpt-6.1-terra";
   const effectiveDeadline = deadlineAt !== null && deadlineAt !== undefined && Number.isFinite(Number(deadlineAt))
     ? Number(deadlineAt)
     : Date.now() + (Number(settings.totalBudgetMs) || DEFAULT_DEADLINE_MS);

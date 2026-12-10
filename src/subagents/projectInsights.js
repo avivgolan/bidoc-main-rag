@@ -575,7 +575,7 @@ async function primeFromAlerts({ config, dateFrom, dateTo, userFocusQuery = "" }
     try {
       const content = await chatCompletion({
         apiKey: config.openRouterApiKey,
-        model: config.models?.lite || config.models?.classifier || "openai/gpt-4o-mini",
+        model: config.models?.lite || config.models?.classifier || "openai/gpt-6-luna",
         temperature: 0.1,
         maxTokens: 400,
         timeoutMs: 30_000,
@@ -800,7 +800,7 @@ async function generateProjectInsights({ config, records, summary, focusQuery, h
   }, null, 2);
   const callModel = (messages, modelOverride = null) => chatCompletion({
     apiKey: config.openRouterApiKey,
-    model: modelOverride || config.models?.main || "openai/gpt-4o-mini",
+    model: modelOverride || config.models?.main || "openai/gpt-6-luna",
     temperature: 0.15,
     maxTokens: 8000,
     timeoutMs: 150_000,
@@ -814,8 +814,8 @@ async function generateProjectInsights({ config, records, summary, focusQuery, h
       return await callModel(messages);
     } catch (error) {
       if (!/timed out/i.test(error.message)) throw error;
-      emit?.(runId, "ai_synthesis", "Main model timed out; retrying with the lite model", { status: "running", fallbackModel: config.models?.lite || "openai/gpt-4o-mini" });
-      return callModel(messages, config.models?.lite || "openai/gpt-4o-mini");
+      emit?.(runId, "ai_synthesis", "Main model timed out; retrying with the lite model", { status: "running", fallbackModel: config.models?.lite || "openai/gpt-6-luna" });
+      return callModel(messages, config.models?.lite || "openai/gpt-6-luna");
     }
   };
 

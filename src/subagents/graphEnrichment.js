@@ -409,7 +409,7 @@ async function enrichBatchWithLlm({ config, batch, summary, runId, emit }) {
     summary.llmCalls += 1;
     const content = await chatCompletion({
       apiKey: config.openRouterApiKey,
-      model: config.models?.lite || config.models?.classifier || "openai/gpt-4o-mini",
+      model: config.models?.lite || config.models?.classifier || "openai/gpt-6-luna",
       temperature: 0.1,
       maxTokens: 3000,
       timeoutMs: 60_000,

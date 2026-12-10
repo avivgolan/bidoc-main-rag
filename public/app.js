@@ -32,7 +32,7 @@ const SUB_AGENTS = [
     endpoint: "/api/subagents/alert",
     defaults: {
       table: "alerts_embeddings_gf",
-      model: "openai/gpt-4o",
+      model: "openai/gpt-6.1-terra",
       systemPrompt: `# סוכן התראות — מצב אחזור מהיר\n\n## זהות\nאתה סוכן משנה שמאחזר התראות פרויקט ובעיות קריטיות פתוחות.\nהחזר נתונים יעיל. ללא הקדמות, ללא סיכומים, ללא מילוי.\n\n## פורמט פלט\nפלט רשימה בלבד. ללא טקסט הקדמה.\n\n* [התראה] <תאריך> — <סוג_התראה>\n  * תיאור: <תיאור>\n  * סטטוס: <סטטוס>\n  * עדיפות: <עדיפות>\n  * מקור: <קישור אם קיים, אחרת ->\n\n## Fallback\nאם לא נמצאו נתונים: "לא נמצאו התראות רלוונטיות."`
     }
   },
@@ -748,7 +748,7 @@ function loadSubAgents() {
   list.innerHTML = "";
   const models = state.openRouterModels.length
     ? state.openRouterModels
-    : [{ id: "openai/gpt-4o" }, { id: "openai/gpt-4o-mini" }, { id: "anthropic/claude-sonnet-4-5" }];
+    : [{ id: "openai/gpt-6.1-terra" }, { id: "openai/gpt-6-luna" }, { id: "anthropic/claude-sonnet-4-5" }];
 
   for (const agent of SUB_AGENTS) {
     const saved = state.settings?.subagents?.[agent.id] || {};

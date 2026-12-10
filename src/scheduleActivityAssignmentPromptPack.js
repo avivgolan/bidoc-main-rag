@@ -424,11 +424,11 @@ The runtime user message contains one JSON object with all bounded adjudication 
 });
 
 export const SCHEDULE_ASSIGNMENT_OPENAI_MODEL_PROFILE = Object.freeze({
-  timeFilter: { model: "openai/gpt-4o-mini", maxTokens: 500 },
-  extractor: { model: "openai/gpt-4o-mini", maxTokens: 900 },
-  matcher: { model: "openai/gpt-4o-mini", maxTokens: 1800 },
-  validator: { model: "openai/gpt-4o-mini", maxTokens: 1800 },
-  judge: { model: "openai/gpt-4o", maxTokens: 1300 },
+  timeFilter: { model: "openai/gpt-6-luna", maxTokens: 500 },
+  extractor: { model: "openai/gpt-6-luna", maxTokens: 900 },
+  matcher: { model: "openai/gpt-6-luna", maxTokens: 1800 },
+  validator: { model: "openai/gpt-6-luna", maxTokens: 1800 },
+  judge: { model: "openai/gpt-6.1-terra", maxTokens: 1300 },
   embedding: { model: "openai/text-embedding-3-large", candidateLimit: 8 }
 });
 

@@ -306,7 +306,7 @@ export async function runContractsDecisionNormalization({
   const policyVersion = boundedText(decisionPolicyVersion, "decisionPolicyVersion", 1, 200);
   const normalizedPromptVersion = boundedText(promptVersion, "promptVersion", 1, 200);
   const triggers = normalizeTriggerCatalog(triggerCatalog);
-  const model = boundedText(modelVersion || settings.model || config?.models?.lite || config?.models?.main || "openai/gpt-4o-mini", "modelVersion", 1, 200);
+  const model = boundedText(modelVersion || settings.model || config?.models?.lite || config?.models?.main || "openai/gpt-6-luna", "modelVersion", 1, 200);
   const candidates = buildContractsDecisionCandidates({ preview, relationshipReview, targetClauseKeys });
   const batches = chunk(candidates, MAX_BATCH_SIZE);
   const maxTokens = boundedInteger(settings.maxTokensPerCall, 700, 2_200, DEFAULT_MAX_TOKENS_PER_CALL);

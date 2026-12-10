@@ -1,3 +1,4 @@
+import { gpt6Reasoning, replaceRetiringModel } from "./openrouter-models.js";
 import { CACHE_TTL, cachedOperation } from "./cache.js";
 
 function fetchWithTimeout(url, options = {}, timeoutMs = 30_000) {
@@ -41,6 +42,8 @@ export async function chatCompletionDetailed({
   signal = null
 }) {
   if (!apiKey) throw new Error("OPENROUTER_API_KEY is missing");
+  model = replaceRetiringModel(model);
+  const modelReasoning = gpt6Reasoning(model, reasoning);
   const startedAt = Date.now();
   let response;
   let data = {};
@@ -75,13 +78,15 @@ export async function chatCompletionDetailed({
       body: JSON.stringify(omitNullish({
         model,
         messages: nextMessages,
-        temperature,
         max_tokens: maxTokens,
-        top_p: topP,
-        frequency_penalty: frequencyPenalty,
-        presence_penalty: presencePenalty,
+        ...(modelReasoning ? { reasoning: modelReasoning } : {
+          temperature,
+          top_p: topP,
+          frequency_penalty: frequencyPenalty,
+          presence_penalty: presencePenalty,
+          reasoning
+        }),
         seed,
-        reasoning,
         response_format: format
       }))
     });

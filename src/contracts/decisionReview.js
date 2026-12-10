@@ -337,8 +337,8 @@ export async function generateAndPersistContractsDecisions({
     config,
     ...(r6Catalog ? { triggerCatalog: r6Catalog.triggers } : {}),
     modelVersion: config.contractsAgent?.decisions?.model || (r6Enabled
-      ? config.models?.lite || config.models?.main || "openai/gpt-4o-mini"
-      : config.models?.main || config.models?.lite || "openai/gpt-4o"),
+      ? config.models?.lite || config.models?.main || "openai/gpt-6-luna"
+      : config.models?.main || config.models?.lite || "openai/gpt-6.1-terra"),
     ...(chatComplete ? { chatComplete } : {}),
     deadlineAt,
     signal,

@@ -2215,6 +2215,12 @@ export function classifyDataQueryCapability(question, {
   lookupMaxRows = 50
 } = {}) {
   const text = normalizeDataQueryHebrewQuestion(question);
+  // The Project search index has Drive-linked evidence but no complete Drive upload inventory.
+  const mentionsDrive = /\bgoogle\s+drive\b|גוגל\s+דרייב|\bdrive\b|דרייב/iu.test(text);
+  const asksAboutUpload = /\bupload(?:ed|s|ing)?\b|הועל(?:ה|ו)(?=\s|[?!.]|$)|העלא(?:ה|ות)|(?:ה|ש)?על(?:ה|ו)(?=\s+(?:ל|ב)?(?:גוגל|דרייב))/iu.test(text);
+  if (!hasExplicitPlan && mentionsDrive && asksAboutUpload) {
+    return semanticDataQueryRoute("hybrid_search");
+  }
   if (!hasExplicitPlan && REQUIRED_ADVANCE_NOTICE_PATTERN.test(text)) {
     return semanticDataQueryRoute("hybrid_search");
   }
