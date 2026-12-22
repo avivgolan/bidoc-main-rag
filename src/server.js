@@ -34,6 +34,9 @@ import { consolidateGraphEntities, runGraphEnrichment } from "./subagents/graphE
 import { runEmbeddingBackfill, runIncrementalIndexing, runIndexDatesBackfill } from "./subagents/indexing.js";
 import { callInternalContentTool, CONTENT_TOOL_SPECS, isInternalContentTool } from "./subagents/contentTools.js";
 import { completeRun, createRun, emitRunEvent, failRun, getRunEvents, listLocalRunHistory, recordRunHistory, runVisibleToRequest, subscribeRun } from "./runLog.js";
+import { agentCenterDiagnosticId, buildLabAgentCenter } from "./labAgentCenter.js";
+import { projectLabAgentMap } from "./labAgentMap.js";
+import { compareMeetingRoutes, meetingComparisonConfig } from "./labMeetingOperator.js";
 import { bidocChatSessionPrefix, chatSessionInProject, chatSessionProjectId, projectIdFilterParam, requestProjectId, resolveRequestProjectId, resolveScopedProjectId, sameProjectId } from "./projectScope.js";
 import { deleteAllChatMemoryForUser, deleteChatSessionMemory, getChatMemoryStats } from "./chatMemory.js";
 import { deleteKnowledgeDocument, knowledgeReadOnlyError, knowledgeWritable, listKnowledgeAgents, listKnowledgeDocuments, readKnowledgeDocument, saveKnowledgeDocument, searchKnowledgeBase } from "./knowledge.js";
@@ -487,6 +490,7 @@ async function handleApi(req, res, url) {
     }
     const runId = body.runId || `run_${Date.now()}_${Math.random().toString(16).slice(2)}`;
     const cfg = buildRequestConfig(req, body);
+    if (isLabModeRequest(req)) cfg.labChatComparison = true;
     // A Project request reads its history from the Project's Company DB, so it may
     // only use a session BiDoc tagged for its own Project (bidoc:<projectId>:...).
     // A Lab chat keeps its own untagged sessions in MAIN.
@@ -604,6 +608,42 @@ async function handleApi(req, res, url) {
   if (req.method === "GET" && url.pathname === "/api/sessions") {
     const sessions = await listSessions({ config: modeConfig(req) }).catch(() => []);
     return sendJson(res, 200, { sessions });
+  }
+
+  if (url.pathname === "/api/lab/meeting-operator" && req.method === "POST") {
+    const body = await readJson(req);
+    const question = typeof body?.question === "string" ? body.question.trim() : "";
+    if (!question || question.length > 1000) return sendJson(res, 400, { error: "invalid_question" });
+    const lab = labDatasetConfig(modeConfig(req));
+    const result = await compareMeetingRoutes(question, meetingComparisonConfig(lab), { checkDataset: () => labDatasetStatus(lab) });
+    if (result.error) return sendJson(res, result.status, { error: result.error });
+    return sendJson(res, 200, result);
+  }
+
+  if (url.pathname === "/api/lab/agent-map" && req.method === "GET") {
+    const runs = await listRunHistory({ config: modeConfig(req), limit: 30, labTrace: true });
+    return sendJson(res, 200, projectLabAgentMap(runs));
+  }
+
+  if (url.pathname === "/api/lab/agent-center" && req.method === "GET") {
+    const config = modeConfig(req);
+    const messageId = url.searchParams.get("runId");
+    if (messageId !== null && !/^[a-zA-Z0-9_-]{1,100}$/.test(messageId)) {
+      return sendJson(res, 400, { error: "invalid_run_id" });
+    }
+    const summary = messageId === null;
+    const runs = await listRunHistory({ config, limit: summary ? 30 : 1, messageId, summary });
+    if (messageId === null) return sendJson(res, 200, buildLabAgentCenter(config, runs));
+    const run = runs.find((entry) => String(entry.id) === messageId);
+    return run ? sendJson(res, 200, { run }) : sendJson(res, 404, { error: "lab_run_not_found" });
+  }
+
+  if (url.pathname === "/api/lab/agent-center" && req.method === "POST") {
+    const body = await readJson(req);
+    const diagnosticId = agentCenterDiagnosticId(body?.agentId);
+    if (!diagnosticId) return sendJson(res, 400, { error: "unknown_agent" });
+    const [result] = await runConnectionDiagnostics(labDatasetConfig(modeConfig(req)), { ids: [diagnosticId] });
+    return sendJson(res, 200, { status: result.status, checkedAt: new Date().toISOString() });
   }
 
   if (req.method === "GET" && url.pathname === "/api/run-history") {
@@ -3570,12 +3610,17 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === "GET" && url.pathname === "/api/qa/messages") {
+    const messageId = url.searchParams.get("messageId");
+    if (messageId !== null && !/^[a-zA-Z0-9_-]{1,100}$/.test(messageId)) {
+      return sendJson(res, 400, { error: "invalid_message_id" });
+    }
     const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 30), 1), 50);
     const [messages, reports] = await Promise.all([
       listQaMessages({
         config: modeConfig(req),
-        limit,
-        dislikedOnly: url.searchParams.get("filter") === "disliked"
+        limit: messageId === null ? limit : 1,
+        dislikedOnly: messageId === null && url.searchParams.get("filter") === "disliked",
+        messageId
       }),
       listQaReports({ config: modeConfig(req), limit: 200 })
     ]);
@@ -3587,7 +3632,7 @@ async function handleApi(req, res, url) {
       }
     }
     return sendJson(res, 200, {
-      messages: (messages || []).map((message) => ({
+      messages: (messages || []).filter((message) => messageId === null || String(message.id) === messageId).map((message) => ({
         ...message,
         qa_report: latestReportByMessage.get(String(message.id)) || null
       }))

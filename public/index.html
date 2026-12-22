@@ -6,6 +6,8 @@
     <title>BiDoc — AI Document Intelligence</title>
     <link rel="stylesheet" href="/styles.css?v=20260705-internal-agents" />
     <link rel="stylesheet" href="/dashboard.css?v=20261004" />
+    <link rel="stylesheet" href="/agent-center.css?v=2" />
+    <link rel="stylesheet" href="/agent-map.css?v=1" />
   </head>
   <body>
     <a class="skipLink" href="#chatMain">דלג לתוכן הצ׳אט</a>
@@ -75,6 +77,16 @@
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
             </span>
             <span class="tabLabel">חוזים</span>
+          </button>
+
+          <button class="tab" data-tab="agentCenter">
+            <span class="tabIcon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="9" y="15" width="6" height="6" rx="1"/><path d="M6 9v3h12V9m-6 3v3"/></svg></span>
+            <span class="tabLabel">מרכז סוכנים</span>
+          </button>
+
+          <button class="tab" data-tab="agentMap">
+            <span class="tabIcon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v5m-7 4v-4h14v4"/></svg></span>
+            <span class="tabLabel">מפת סוכנים</span>
           </button>
 
           <button class="tab" data-tab="agents">
@@ -255,6 +267,77 @@
       <!-- ======================================================
            AGENTS
            ====================================================== -->
+      <section class="panel agentCenter" id="agentCenter" aria-labelledby="agentCenterTitle">
+        <header class="agentCenterHeader">
+          <div>
+            <h2 id="agentCenterTitle">מרכז סוכנים <span dir="ltr">Lab</span></h2>
+            <p>רכיבי הצ׳אט, כשירות והרצות אחרונות במעבדה</p>
+          </div>
+          <button type="button" data-agent-action="refresh">רענן ריצות</button>
+        </header>
+        <div class="agentCenterControls">
+          <label>חיפוש רכיב <input type="search" id="agentCenterSearch" placeholder="שם או תפקיד" /></label>
+          <label>כשירות <select id="agentCenterHealthFilter">
+            <option value="">הכול</option><option value="ok">עבר בדיקה</option><option value="failed">בדיקה נכשלה</option><option value="unchecked">טרם נבדק</option><option value="inactive">כבוי</option>
+          </select></label>
+          <label>תוצאה אחרונה <select id="agentCenterRunFilter">
+            <option value="">הכול</option><option value="done">הושלם</option><option value="issues">תקלה או התאוששות</option><option value="skipped">דולג</option><option value="none">אין ריצה במדגם</option>
+          </select></label>
+        </div>
+        <p class="agentCenterNotice" role="status" id="agentCenterStatus"></p>
+        <div class="agentCenterLayout">
+          <div class="agentCenterTable">
+            <table aria-label="רכיבי הצ׳אט">
+              <thead><tr><th scope="col">רכיב</th><th scope="col">מודל מוגדר</th><th scope="col">כשירות</th><th scope="col">תוצאה אחרונה</th></tr></thead>
+              <tbody id="agentCenterRows"></tbody>
+            </table>
+          </div>
+          <section id="agentCenterDetails" class="agentCenterDetails" aria-label="פרטי רכיב" hidden></section>
+        </div>
+        <section class="agentOperator" aria-labelledby="agentOperatorTitle">
+          <h3 id="agentOperatorTitle">השוואת מסלולים · ישיבות</h3>
+          <p>אותה שאלה תרוץ בשני המסלולים על מערך הבדיקה, בלי לשמור שיחה.</p>
+          <form id="agentOperatorForm">
+            <label for="agentOperatorQuestion">שאלה על ישיבות</label>
+            <div class="agentOperatorInput">
+              <input id="agentOperatorQuestion" maxlength="1000" required placeholder="למשל, כמה ישיבות היו?" />
+              <button type="submit" disabled>הרץ השוואה עם האופרייטור</button>
+            </div>
+          </form>
+          <p id="agentOperatorStatus" role="status"></p>
+          <div id="agentOperatorResults"></div>
+        </section>
+      </section>
+
+      <section class="panel agentMap" id="agentMap" aria-labelledby="agentMapTitle">
+        <header class="agentMapHeader">
+          <div><h2 id="agentMapTitle">מפת סוכנים <small dir="ltr">Lab</small></h2><p>קשרים, סדר ביצוע ותלויות במסלולי הצ׳אט</p></div>
+          <button type="button" data-map-action="refresh">רענן ריצות</button>
+        </header>
+        <div class="agentMapModes" role="group" aria-label="תצוגת המפה">
+          <button type="button" data-map-mode="defined" aria-pressed="true">קשרים מוגדרים</button>
+          <button type="button" data-map-mode="observed" aria-pressed="false">קריאות שנצפו</button>
+          <button type="button" data-map-mode="run" aria-pressed="false">ריצה אחת</button>
+        </div>
+        <div class="agentMapOptions">
+          <label data-map-run-picker hidden>ריצה שמורה <select id="agentMapRun"></select></label>
+          <button type="button" data-map-action="demo" aria-pressed="false">הדגם תזמור מוצע</button>
+          <button type="button" data-map-action="step" hidden>השלב הבא</button>
+        </div>
+        <p id="agentMapStatus" class="agentMapStatus" role="status"></p>
+        <div class="agentMapLayout">
+          <div class="agentMapBoard" data-map-board>
+            <svg data-map-edges aria-label="חיבורים בין רכיבי הצ׳אט" role="img"></svg>
+            <div class="agentMapNodes" data-map-nodes></div>
+          </div>
+          <aside class="agentMapInspector" aria-label="פרטי רכיב או חיבור">
+            <div data-map-inspector></div>
+            <h3>חיבורים במפה</h3>
+            <ul data-map-links></ul>
+          </aside>
+        </div>
+      </section>
+
       <section class="panel" id="agents">
         <div class="labProdNotice" role="note"><strong>שמירה כאן משנה את הייצור.</strong> ההגדרות נשמרות מיד ב-Meta ופעילות בכל הפרויקטים תוך דקות, בלי שלב טיוטה. כל שמירה נרשמת ביומן: מי, מתי ומה השתנה.</div>
         <header class="panelHeader">
@@ -726,7 +809,7 @@
     <script src="https://unpkg.com/dagre@0.8.5/dist/dagre.min.js"></script>
     <script src="https://unpkg.com/cytoscape@3.29.2/dist/cytoscape.min.js"></script>
     <script src="https://unpkg.com/cytoscape-dagre@2.5.0/cytoscape-dagre.js"></script>
-    <script src="/react-loader.js?v=20260705-internal-agents" type="module"></script>
-    <script src="/app.js?v=20261016-lab-dataset" type="module"></script>
+    <script src="/react-loader.js?v=20261203-agent-center" type="module"></script>
+    <script src="/app.js?v=20261222-lab-agents" type="module"></script>
   </body>
 </html>

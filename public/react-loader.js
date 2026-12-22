@@ -1,4 +1,4 @@
-const REACT_BRIDGE_URL = "/react/bidoc-react.js?v=20260901-kapaim-contract-preview-fix";
+const REACT_BRIDGE_URL = "/react/bidoc-react.js?v=20261203-agent-center";
 
 function loadReactBridge() {
   if (!document.querySelector("[data-react-island]")) return;
