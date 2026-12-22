@@ -3,6 +3,7 @@ import { readLocalSettings, supabaseHeaders } from "../config.js";
 import { contentSupabaseConfig } from "../supabase.js";
 import { requestProjectId, sameProjectId } from "../projectScope.js";
 import { hasCompanyDbConnection } from "../companyDb.js";
+import { LAB_PROJECT_ID } from "../labDataset.js";
 
 const DEFAULT_MEETINGS_RPC = "hybrid_match_meetings_documents";
 const DEFAULT_MEETINGS_TABLE = "meetings_documents";
@@ -346,6 +347,7 @@ async function fetchDateScopedMeetingDecisionEvidence({
   subagentCfg,
   projectId,
   meetingDate,
+  allowUndocumentedDecisions = false,
   fetchImpl
 }) {
   const contentConfig = contentSupabaseConfig(config);
@@ -432,7 +434,7 @@ async function fetchDateScopedMeetingDecisionEvidence({
     if (
       !meetingId || seenIds.has(meetingId) || !rowProjectId ||
       (projectId && rowProjectId !== projectId) ||
-      rowDate?.date !== meetingDate || !attachmentId || !decision ||
+      rowDate?.date !== meetingDate || !attachmentId || (!decision && !allowUndocumentedDecisions) ||
       subject.length > MAX_FALLBACK_CONTENT_LENGTH ||
       decision.length > MAX_FALLBACK_CONTENT_LENGTH
     ) {
@@ -444,10 +446,10 @@ async function fetchDateScopedMeetingDecisionEvidence({
     seenIds.add(meetingId);
     returnedProjectIds.add(rowProjectId);
     return {
-      quote: subject ? `${subject}: ${decision}` : decision,
+      quote: [subject, decision].filter(Boolean).join(": "),
       subject,
       decision,
-      decision_explicit: !MEETING_DECISION_PLACEHOLDER_PATTERN.test(decision),
+      decision_explicit: Boolean(decision) && !MEETING_DECISION_PLACEHOLDER_PATTERN.test(decision),
       chunk_id: `meeting-decision-${meetingId}`,
       meeting_id: Number(meetingId),
       attachment_id: attachmentId,
@@ -1013,6 +1015,7 @@ export async function runMeetingEvidenceAgent({
   cacheContext = null,
   telemetry = null,
   configOverride = null,
+  allowUndocumentedDecisions = false,
   embeddingOverride = null,
   fetchImpl = globalThis.fetch
 }) {
@@ -1098,6 +1101,8 @@ export async function runMeetingEvidenceAgent({
         subagentCfg,
         projectId: semanticProjectScope.projectId,
         meetingDate: exactDecisionDate,
+        allowUndocumentedDecisions: allowUndocumentedDecisions && config.labChatComparison === true &&
+          config.requestMode === "lab" && semanticProjectScope.projectId === LAB_PROJECT_ID,
         fetchImpl
       });
     } catch (error) {

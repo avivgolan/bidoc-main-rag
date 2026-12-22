@@ -154,7 +154,7 @@ function mainRoute(state) {
     if (!rpc && MAIN_OWN.test(table)) {
       if (call.method === "POST") return jsonResponse([{ ...(call.body || {}), id: call.body?.id || `${table}-new` }], 201);
       if (call.method === "PATCH") return jsonResponse([{ ...(call.body || {}), id: url.searchParams.get("id")?.replace(/^eq\./, "") || "msg-1" }]);
-      if (table === "chat_messages_gf") return jsonResponse([labMessage()]);
+      if (table === "chat_messages_gf") return jsonResponse(state.chatRuns || [labMessage()]);
       if (table === "qa_reports") return jsonResponse([{ id: "r1", message_id: "msg-1", status: "done", report: { score: 3 }, created_at: NOW }]);
       if (table === "delay_claim_cases") return jsonResponse([{ id: "case-1", title: "תיק בדיקה", project_id: null, updated_at: NOW }]);
       if (table === "schedule_activity_assignment_reviews" && url.searchParams.get("select") === "source_project_id") {
@@ -172,13 +172,15 @@ function mainRoute(state) {
   };
 }
 
-async function withLab(fn, { seeded = true, env = {}, route = () => null } = {}) {
+async function withLab(fn, { seeded = true, env = {}, route = () => null, overrideMain = false } = {}) {
   useEnv(env);
   clearCompanyDbMetaCache();
   const state = { seeded, qa: {} };
   const originalWarn = console.warn;
   console.warn = () => {};
-  const fake = installFakeFetch((call) => mainRoute(state)(call) || route(call));
+  const fake = installFakeFetch(async (call) => overrideMain
+    ? (await route(call)) || mainRoute(state)(call)
+    : mainRoute(state)(call) || route(call));
   try {
     serverModule ||= await import("../src/server.js");
     resetSettingsForTests();
@@ -350,6 +352,194 @@ export function registerLabIsBackTests(test) {
     });
   });
 
+  test("lab meeting operator: compares two read-only runs and blocks Project callers before DB access", async () => {
+    await withLab(async ({ handler, calls }) => {
+      const url = "/api/lab/meeting-operator";
+      const run = (question, headers = labHeaders()) => request(handler, { url, headers, body: { question } });
+      assert.equal((await run("כמה ישיבות היו?", projectHeaders())).status, 403);
+      assert.equal((await run("כמה ישיבות היו?", anonymousHeaders())).status, 401);
+      assert.equal((await run("")).status, 400);
+      assert.equal((await run("מה החשבונית האחרונה?")).status, 422);
+      assert.equal(calls.length, 0);
+
+      const comparison = await run("כמה ישיבות היו?");
+      assert.equal(comparison.status, 200, JSON.stringify(comparison.body).slice(0, 400));
+      assert.deepEqual(comparison.body.plan, { route: "exact", steps: [{ id: "data_query", after: [], condition: null }] });
+      const { baseline, pilot } = comparison.body;
+      assert.equal(baseline.status, "complete");
+      assert.equal(pilot.status, "complete");
+      assert.equal(pilot.steps.find((step) => step.id === "classifier").reason, "operator_selected_route");
+      assert.equal(pilot.steps.find((step) => step.id === "main_agent").status, "skipped");
+      assert.equal(pilot.modelCalls, 0);
+      assertLabOnly(calls, "meeting operator");
+      assert.ok(calls.some((call) => call.origin === MAIN_DB && /data_index/.test(call.url)));
+      assert.ok(calls.some((call) => call.origin === MAIN_DB && /\/meetings\b/.test(call.url)));
+      assert.ok(calls.filter((call) => call.origin === MAIN_DB).every((call) => ["GET", "HEAD"].includes(call.method) || /\/rpc\//.test(call.url)));
+      assert.ok(!calls.some((call) => /chat_messages_gf|chat_session_memory|qa_runs/.test(call.url)));
+    });
+  });
+
+  test("lab meeting operator: mixed evidence is skipped when no single meeting is verified", async () => {
+    await withLab(async ({ handler, calls }) => {
+      const res = await request(handler, {
+        url: "/api/lab/meeting-operator", headers: labHeaders(),
+        body: { question: "מה הייתה הישיבה האחרונה ומה הוחלט באותה ישיבה?" }
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.plan.route, "mixed");
+      assert.deepEqual(res.body.plan.steps[1], { id: "meeting_evidence", after: ["data_query"], condition: "verified_meeting_identity" });
+      assert.equal(res.body.pilot.steps.find((step) => step.id === "meeting_evidence").reason, "exact_meeting_identity_unavailable");
+      assert.equal(res.body.pilot.steps.find((step) => step.id === "main_agent").status, "skipped");
+      assertLabOnly(calls, "mixed meeting operator");
+    });
+  });
+
+  test("lab meeting operator: semantic questions plan Meeting Evidence without Data Query", async () => {
+    await withLab(async ({ handler, calls }) => {
+      const res = await request(handler, {
+        url: "/api/lab/meeting-operator", headers: labHeaders(),
+        body: { question: "מה הוחלט בישיבה האחרונה?" }
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.plan, { route: "semantic", steps: [
+        { id: "meeting_evidence", after: [], condition: null },
+        { id: "main_agent", after: ["meeting_evidence"], condition: "needs_synthesis" }
+      ] });
+      assert.equal(res.body.pilot.steps.find((step) => step.id === "data_query").status, "not_run");
+      assert.equal(res.body.pilot.steps.find((step) => step.id === "main_agent").status, "skipped");
+      assertLabOnly(calls, "semantic meeting operator");
+    });
+  });
+
+  test("lab contracts chat: only MAIN reads, true overlap and a join before Main", async () => {
+    const question = "מה התאריך של הישיבה האחרונה בפרויקט ומה הוחלט בה לגבי עיכוב בלוח הזמנים? השווה את ההחלטה לסעיף הארכת משך הביצוע בחוזה.";
+    let clauseReadFinished = false;
+    let meetingReadFinished = false;
+    let mainCalled = false;
+    let saved;
+    const route = async (call) => {
+      const url = new URL(call.url);
+      if (call.origin === MAIN_DB && url.pathname === "/rest/v1/data_index" && url.searchParams.has("source_table")) {
+        assert.equal(call.method, "GET");
+        assert.equal(url.searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
+        await new Promise((resolve) => setTimeout(resolve, 12));
+        clauseReadFinished = true;
+        return jsonResponse([
+          { id: 10, project_id: LAB_PROJECT_ID, source_table: "contracts_documents", source_id: "clause-5", title: "סעיף 5", index_text: "הארכת משך הביצוע טעונה אישור בכתב." },
+          { id: 11, project_id: PROJECT_A, source_table: "contracts_documents", title: "FOREIGN_RECORD", index_text: "הארכת משך הביצוע" }
+        ]);
+      }
+      if (call.origin === MAIN_DB && url.pathname === "/rest/v1/meetings") {
+        assert.equal(call.method, "GET");
+        assert.equal(url.searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
+        const row = { id: 1, project_id: LAB_PROJECT_ID, meeting_date: "2026-10-15", attachment_id: "a1", subject: "עיכוב ביצוע", decisions_made: "אושרה בקשת ארכה." };
+        if (url.searchParams.get("limit") === "1") return jsonResponse([row]);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        meetingReadFinished = true;
+        return jsonResponse([row, { ...row, id: 2, subject: "נושא ללא החלטה", decisions_made: null }], 200, { "content-range": "0-1/2" });
+      }
+      if (url.hostname === "openrouter.ai" && JSON.stringify(call.body).includes("the two Lab tool results")) {
+        assert.ok(clauseReadFinished && meetingReadFinished);
+        assert.match(JSON.stringify(call.body), /clause-5/);
+        assert.match(JSON.stringify(call.body), /2026-10-15/);
+        assert.doesNotMatch(JSON.stringify(call.body), /FOREIGN_RECORD/);
+        mainCalled = true;
+        return jsonResponse({ choices: [{ finish_reason: "stop", message: { content: "סיכום השוואה לפי שני המקורות." } }] });
+      }
+      if (call.origin === MAIN_DB && url.pathname === "/rest/v1/chat_messages_gf" && call.method === "PATCH") saved = call.body;
+      return null;
+    };
+    await withLab(async ({ handler, calls, state }) => {
+      const res = await request(handler, { url: "/api/chat", headers: labHeaders(), body: { message: question } });
+      assert.equal(res.status, 200);
+      assert.ok(mainCalled);
+      assert.ok(saved?.run_events?.length);
+      state.chatRuns = [labMessage(saved)];
+      const map = await request(handler, { method: "GET", url: "/api/lab/agent-map", headers: labHeaders() });
+      const [run] = map.body.runs;
+      assert.ok(run.comparison.overlapMs > 0);
+      assert.ok(run.comparison.waitMs >= run.comparison.overlapMs);
+      assert.equal(run.comparison.lastBranch, "meeting_evidence");
+      assert.equal(run.statuses.contracts, "done");
+      assert.equal(run.statuses.meeting_evidence, "done");
+      assert.ok(run.connections.includes("join_contracts"));
+      assert.ok(run.comparison.main.started >= run.comparison.meeting.finished);
+      assertLabOnly(calls, "lab contracts chat");
+    }, { overrideMain: true, route });
+  });
+
+  test("lab agent map: reads only MAIN Lab runs and preserves recorded dependencies", async () => {
+    await withLab(async ({ handler, calls, state }) => {
+      const event = (step, message, data) => ({ step, message, data, time: NOW });
+      state.chatRuns = [
+        labMessage({ id: "mixed", run_events: [
+          event("tool_selection", "Project tools selected", { tools: ["data_query"] }),
+          event("n8n_tools", "Calling hinted/fallback tools in parallel", { tools: ["data_query"] }),
+          event("data_query", "Data Query Agent completed", { ok: true }),
+          event("meeting_evidence", "Same-meeting evidence handoff completed", { ok: true, status: "found" })
+        ] }),
+        labMessage({ id: "parallel", run_events: [
+          event("n8n_tools", "Calling hinted/fallback tools in parallel", { tools: ["data_query", "meeting_evidence_search"] }),
+          event("data_query", "Data Query Agent completed", { ok: true }),
+          event("meeting_evidence", "Meeting Evidence Agent completed", { ok: true, status: "found" })
+        ] }),
+        labMessage({ id: "skipped", run_events: [
+          event("meeting_evidence", "Same-meeting evidence handoff skipped", { reason: "exact_meeting_identity_unavailable" })
+        ] }),
+        labMessage({ id: "legacy", session_id: `bidoc:${PROJECT_A}:legacy` })
+      ];
+      const url = "/api/lab/agent-map";
+      const get = (headers) => request(handler, { method: "GET", url, headers });
+      const response = await get(labHeaders());
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body.runs.map(({ id }) => id), ["mixed", "parallel", "skipped"]);
+      const [mixed, parallel, skipped] = response.body.runs;
+      assert.equal(mixed.sameMeeting, "handoff");
+      assert.deepEqual(mixed.connections, ["exact", "same_meeting"]);
+      assert.deepEqual(mixed.parallelGroups, []);
+      assert.deepEqual(parallel.parallelGroups, [["data_query", "meeting_evidence"]]);
+      assert.equal(skipped.statuses.meeting_evidence, "waiting_skipped");
+      assert.equal(response.body.observations.contracts, 0);
+      assert.doesNotMatch(JSON.stringify(response.body), /יציקה|workflow_log|session_id/);
+      assertLabOnly(calls, "agent map");
+      assert.ok(calls.every((call) => call.method === "GET"));
+      calls.length = 0;
+      assert.equal((await get(projectHeaders())).status, 403);
+      assert.equal((await get(anonymousHeaders())).status, 401);
+      assert.equal(calls.length, 0);
+    });
+  });
+
+  test("lab agent center: reads saved Lab runs and probes MAIN without allowing Project requests", async () => {
+    await withLab(async ({ handler, calls }) => {
+      const url = "/api/lab/agent-center";
+      const get = (suffix = "", headers = labHeaders()) => request(handler, { method: "GET", url: url + suffix, headers });
+      const check = (agentId, headers = labHeaders()) => request(handler, { url, headers, body: { agentId } });
+
+      const summary = await get();
+      assert.equal(summary.status, 200);
+      assert.deepEqual(summary.body.agents.map((agent) => agent.id), ["classifier", "lite", "main", "data_query"]);
+      assert.deepEqual(summary.body.agents[0].runs, [{ id: "msg-1", date: NOW, status: "done", providerMs: null, tokens: null }]);
+      assert.deepEqual(summary.body.agents[1].runs, []);
+      assert.doesNotMatch(JSON.stringify(summary.body), /יציקה|workflow_log/);
+      assert.equal((await get("?runId=msg-1")).body.run.id, "msg-1");
+      assert.ok(calls.some((call) => new URL(call.url).searchParams.get("id") === "eq.msg-1"));
+      assert.equal((await get("?runId=missing")).status, 404);
+      assert.equal((await get("?runId=bad%26id")).status, 400);
+      assert.equal((await check("data_query")).body.status, "ok");
+      assert.ok(calls.some((call) => call.origin === MAIN_DB && call.method === "HEAD" && new URL(call.url).pathname === "/rest/v1/data_index"));
+      assert.equal((await check("openrouter_chat")).status, 400);
+      assertLabOnly(calls, "agent center");
+      assert.ok(calls.every((call) => ["GET", "HEAD"].includes(call.method)));
+
+      calls.length = 0;
+      assert.equal((await get("", projectHeaders())).status, 403);
+      assert.equal((await check("data_query", projectHeaders())).status, 403);
+      assert.equal((await get("", anonymousHeaders())).status, 401);
+      assert.equal(calls.length, 0);
+    });
+  });
+
   test("lab screens: history, QA, annotate and delay claims work on MAIN's own Lab tables", async () => {
     await withLab(async ({ handler, calls }) => {
       const get = (url) => request(handler, { method: "GET", url, headers: labHeaders() });
@@ -369,6 +559,8 @@ export function registerLabIsBackTests(test) {
       assert.equal(qaList.status, 200, JSON.stringify(qaList.body));
       assert.equal(qaList.body.messages[0].id, "msg-1");
       assert.equal(qaList.body.messages[0].qa_report.id, "r1", "existing QA reports are visible");
+      assert.equal((await get("/api/qa/messages?messageId=msg-1")).body.messages[0].qa_report.id, "r1");
+      assert.deepEqual((await get("/api/qa/messages?messageId=missing")).body.messages, []);
       assert.equal((await get("/api/qa/dislikes")).status, 200);
       const report = await get("/api/qa/msg-1/report");
       assert.equal(report.status, 200);

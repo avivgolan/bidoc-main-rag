@@ -117,11 +117,12 @@ export async function listDislikedMessages({ config, limit = 50 }) {
   );
 }
 
-export async function listQaMessages({ config, limit = 50, dislikedOnly = false }) {
+export async function listQaMessages({ config, limit = 50, dislikedOnly = false, messageId = null }) {
   if (!isConfigured(config)) return [];
   const annotationFilter = dislikedOnly ? "&annotation=eq.X" : "";
+  const messageFilter = messageId === null ? "" : `&id=eq.${encodeURIComponent(messageId)}`;
   return supabaseFetch(config,
-    `/rest/v1/${MESSAGES_TABLE}?select=id,user_message,ai_response,created_at,session_id,annotation&status=eq.done&workflow_log=not.is.null${annotationFilter}&order=created_at.desc&limit=${limit}`
+    `/rest/v1/${MESSAGES_TABLE}?select=id,user_message,ai_response,created_at,session_id,annotation&status=eq.done&workflow_log=not.is.null${annotationFilter}${messageFilter}&order=created_at.desc&limit=${limit}`
   );
 }
 
@@ -616,9 +617,13 @@ export async function listSessions({ config, limit = 30, sessionPrefix = null })
   return [...seen.entries()].map(([sessionId, row]) => ({ sessionId, ...row }));
 }
 
-export async function listRunHistory({ config, limit = 30, sessionPrefix = null }) {
+export async function listRunHistory({ config, limit = 30, sessionPrefix = null, messageId = null, summary = false, labTrace = false }) {
   if (!isConfigured(config)) return [];
-  const query = `/rest/v1/${MESSAGES_TABLE}?select=id,created_at,user_message,workflow_log,run_events,session_id&workflow_log=not.is.null&status=eq.done${sessionPrefixFilter(sessionPrefix)}&order=created_at.desc&limit=${limit}`;
+  const messageFilter = messageId === null ? "" : `&id=eq.${encodeURIComponent(messageId)}`;
+  const select = labTrace ? "id,created_at,workflow_log,run_events,session_id"
+    : summary ? "id,created_at,workflow_log" : "id,created_at,user_message,workflow_log,run_events,session_id";
+  const modeFilter = labTrace ? "&or=(session_id.is.null,session_id.not.ilike.bidoc:*)" : "";
+  const query = `/rest/v1/${MESSAGES_TABLE}?select=${select}&workflow_log=not.is.null&status=eq.done${sessionPrefixFilter(sessionPrefix)}${messageFilter}${modeFilter}&order=created_at.desc&limit=${limit}`;
   return rowsInSessionPrefix(await supabaseFetch(config, query), sessionPrefix);
 }
 

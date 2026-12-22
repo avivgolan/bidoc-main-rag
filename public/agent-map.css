@@ -1,0 +1,120 @@
+.agentMap {
+  --map-ink: #17372f;
+  --map-line: #d4ded6;
+  --map-wire: #73857a;
+  --map-live: #0f694f;
+  --map-proposed: #88521f;
+}
+
+.agentMapHeader, .agentMapModes, .agentMapOptions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.agentMapHeader {
+  justify-content: space-between;
+  padding: 10px 0 18px;
+  border-block-end: 2px solid var(--map-ink);
+}
+
+.agentMapHeader h2 { margin: 0; font-size: clamp(1.6rem, 3vw, 2.5rem); }
+.agentMapHeader small { color: var(--map-live); font-size: .5em; vertical-align: middle; }
+.agentMapHeader p, .agentMapStatus { color: var(--text-secondary); margin: 4px 0 0; }
+.agentMapStatus { min-height: 1.35em; font-size: .88rem; }
+.agentMapModes button[aria-pressed="true"], .agentMapOptions button[aria-pressed="true"] {
+  background: var(--map-ink);
+  color: #fff;
+  border-color: var(--map-ink);
+}
+.agentMapOptions select { margin-inline-start: 8px; max-width: 100%; }
+.agentMapOptions [hidden] { display: none; }
+.agentMapLayout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, .32fr); gap: 18px; align-items: start; }
+.agentMapBoard {
+  position: relative;
+  min-width: 0;
+  padding: clamp(10px, 2vw, 22px);
+  border: 1px solid var(--map-line);
+  border-radius: 12px;
+  background: radial-gradient(circle, #dce8de 1px, transparent 1px) 0 0 / 15px 15px, #f7faf7;
+}
+.agentMapBoard > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.agentMapBoard > svg > path { fill: none; stroke: var(--map-wire); stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+.agentMapBoard > svg > .proposed { stroke: var(--map-proposed); stroke-dasharray: 4 4; }
+.agentMapBoard > svg > .lit { stroke: var(--map-live); stroke-width: 2.5; }
+.agentMapBoard > svg > .waiting { stroke: var(--map-proposed); stroke-dasharray: 2 5; }
+.agentMapBoard > svg > .selected { stroke-width: 3; }
+.agentMapNodes {
+  position: relative;
+  display: grid;
+  direction: ltr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(5, minmax(66px, auto));
+  grid-template-areas:
+    ". classifier ."
+    ". switch ."
+    "lite data contracts"
+    ". meeting ."
+    ". main .";
+  gap: 24px clamp(8px, 1.4vw, 20px);
+}
+.agentMapNode[data-map-node="classifier"] { grid-area: classifier; }
+.agentMapNode[data-map-node="switch"] { grid-area: switch; }
+.agentMapNode[data-map-node="lite_agent"] { grid-area: lite; }
+.agentMapNode[data-map-node="data_query"] { grid-area: data; }
+.agentMapNode[data-map-node="meeting_evidence"] { grid-area: meeting; }
+.agentMapNode[data-map-node="contracts"] { grid-area: contracts; }
+.agentMapNode[data-map-node="main_agent"] { grid-area: main; }
+.agentMap button.agentMapNode {
+  direction: rtl;
+  display: grid;
+  align-content: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 5px;
+  color: var(--map-ink);
+  background: #fff;
+  border: 1px solid var(--map-line);
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+.agentMapNode strong { font-size: .93rem; }
+.agentMapNode small, .agentMapNode span { font-size: .76rem; color: #475d50; }
+.agentMapNode span:empty { display: none; }
+.agentMap button.agentMapNode[data-state="proposed"] { border-style: dashed; border-color: var(--map-proposed); }
+.agentMap button.agentMapNode[data-state="done"], .agentMap button.agentMapNode[data-state="active"] { background: #e6f4e9; border-color: var(--map-live); }
+.agentMap button.agentMapNode[data-state="waiting"], .agentMap button.agentMapNode[data-state="waiting_skipped"] { background: #fcf1e1; border-color: var(--map-proposed); }
+.agentMap button.agentMapNode[data-state="error"], .agentMap button.agentMapNode[data-state="truncated"] { background: #f9e7e5; border-color: #a63930; }
+.agentMap button.agentMapNode[aria-pressed="true"] { outline: 2px solid var(--map-live); outline-offset: 2px; }
+.agentMapInspector { padding: 15px; border-block-start: 3px solid var(--map-ink); background: var(--surface-2); min-width: 0; }
+.agentMapInspector h3 { margin: 0; font-size: 1rem; }
+.agentMapInspector p { color: var(--text-secondary); margin: 6px 0; line-height: 1.5; }
+.agentMapInspector > h3 { margin-block: 20px 8px; }
+.agentMapInspector ul { margin: 0; padding: 0; list-style: none; }
+.agentMapInspector li { border-block-start: 1px solid var(--map-line); }
+.agentMapInspector li button {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+  text-align: start;
+  padding: 9px 2px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  font-size: .8rem;
+}
+.agentMapInspector li button[aria-pressed="true"] { color: var(--map-live); text-decoration: underline; }
+.agentMapInspector small { color: var(--text-secondary); }
+.agentMap button:focus-visible { outline: 2px solid var(--map-live); outline-offset: 2px; }
+
+@media (max-width: 850px) {
+  .agentMapLayout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 430px) {
+  .agentMapNodes { gap: 20px 8px; }
+  .agentMapNode strong { font-size: .8rem; }
+  .agentMapNode small, .agentMapNode span { font-size: .68rem; }
+}

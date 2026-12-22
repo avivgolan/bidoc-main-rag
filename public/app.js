@@ -22,6 +22,8 @@ import {
   calNavigateByDays, calNavigateByMonths, calWeekBoundary
 } from "./calendarHelpers.js?v=20260610-cal1";
 import { cleanChatUrl, renderChatMarkdown } from "./chatMarkdown.js?v=20260725-invoice-link1";
+import { createAgentCenter } from "./agent-center.js?v=2";
+import { createAgentMap } from "./agent-map.js?v=1";
 
 const SUB_AGENTS = [
   {
@@ -358,7 +360,7 @@ const timelineState = {
   hoverTooltipState: null
 };
 
-init();
+queueMicrotask(init);
 
 function safeInitStep(name, fn) {
   try {
@@ -397,6 +399,8 @@ async function init() {
   const initialTab = location.hash.slice(1) || "chat";
   activateTab(initialTab, false, { skipData: true });
   if (!location.hash) history.replaceState({ tab: "chat" }, "", "#chat");
+  if (initialTab === "agentCenter") void loadAgentCenter();
+  if (initialTab === "agentMap") void loadAgentMap();
 
   // Always load settings first (other tabs may depend on it).
   await loadSettings();
@@ -406,7 +410,7 @@ async function init() {
   await loadKnowledgeDocuments();
   await loadHistory();
   const initialLoader = TAB_LOADERS[initialTab];
-  if (initialLoader && !["settings", "knowledge", "history"].includes(initialTab)) {
+  if (initialLoader && !["settings", "knowledge", "history", "agentCenter", "agentMap"].includes(initialTab)) {
     await initialLoader();
   }
   requestAnimationFrame(() => renderWorkflow(state.lastWorkflow));
@@ -456,6 +460,8 @@ const TAB_LOADERS = {
   settings:   () => state.settingsDirty ? Promise.resolve() : loadSettings(),
   schedule:   () => window.dispatchEvent(new Event("bidoc:schedule-activated")),
   contracts:  () => window.dispatchEvent(new Event("bidoc:contracts-activated")),
+  agentCenter: () => loadAgentCenter(),
+  agentMap:   () => loadAgentMap(),
   agents:     () => loadAgentsTabData(),
   subagents:  () => loadSubAgents(),
   insights:   () => { loadProjectInsightHistory(); loadHashtagChart(); renderProjectInsightsResults(); renderProjectInsightsStatus(); },
@@ -467,6 +473,44 @@ const TAB_LOADERS = {
   qa:         () => loadQaList(),
   workflow:   () => loadRunHistory()
 };
+
+let agentCenter;
+let agentMap;
+function loadAgentMap() {
+  agentMap ||= createAgentMap($("agentMap"), { api, escapeHtml });
+  return agentMap.load();
+}
+
+function loadAgentCenter() {
+  agentCenter ||= createAgentCenter($("agentCenter"), {
+    api,
+    escapeHtml,
+    openWorkflow(run, nodeId) {
+      activateTab("workflow", true, { skipWorkflowRender: true });
+      clearWorkflowCompare(false);
+      const item = Array.from(document.querySelectorAll(".runHistoryItem")).find((row) => String(row.dataset.runId) === String(run.id));
+      showHistoricalRun(run, item, { nodeId });
+    },
+    openSettings(agentId) {
+      if (agentId === "data_query") {
+        activateTab("subagents");
+        $("dqEnabled")?.closest(".subagent-card")?.scrollIntoView({ block: "start" });
+        $("dqEnabled")?.focus({ preventScroll: true });
+        return;
+      }
+      activateTab("settings");
+      window.dispatchEvent(new CustomEvent("bidoc:agent-settings", { detail: { agentId } }));
+    },
+    async openQa(messageId) {
+      activateTab("qa", true, { skipData: true });
+      $("qaMessageFilter").value = "all";
+      const card = await loadQaList({ messageId });
+      card?.scrollIntoView({ block: "nearest" });
+      card?.querySelector(".qaRunBtn")?.focus({ preventScroll: true });
+    }
+  });
+  return agentCenter.load();
+}
 
 async function loadAgentsTabData() {
   await refreshAgentsFromApi();
@@ -1247,7 +1291,7 @@ function wireLabDataset() {
 }
 
 function activateTab(tabId, pushHistory = true, options = {}) {
-  const { skipData = false } = options;
+  const { skipData = false, skipWorkflowRender = false } = options;
   const button = document.querySelector(`.tab[data-tab="${tabId}"]`);
   const panel  = $(tabId);
   if (!button || !panel) return;
@@ -1261,7 +1305,7 @@ function activateTab(tabId, pushHistory = true, options = {}) {
   }
   if (!skipData) TAB_LOADERS[tabId]?.();
   if (LAB_DATA_TABS.has(tabId)) refreshLabDatasetNotices();
-  if (tabId === "workflow") {
+  if (tabId === "workflow" && !skipWorkflowRender) {
     requestAnimationFrame(() => renderWorkflow(state.lastWorkflow));
   }
 }
@@ -2401,7 +2445,7 @@ window.__bidocInitWorkflow = () => {
   if (state?.lastWorkflow) renderWorkflow(state.lastWorkflow);
 };
 
-function renderWorkflow(workflow) {
+function renderWorkflow(workflow, { nodeId = null } = {}) {
   const inspector = $("workflowInspector");
   if (inspector) inspector.innerHTML = '<div class="workflowInspectorEmpty">בחר רכיב בגרף כדי לראות Input / Output.</div>';
 
@@ -2425,6 +2469,16 @@ function renderWorkflow(workflow) {
   if (!hasRun || !view.nodes.length) return;
   const filterSummary = workflowFilterSummary(view.nodes);
   renderWorkflowFilterControls(filterSummary);
+  const firstVisible = view.nodes.find((node) => node.id === nodeId)
+    || view.nodes.find((node) => filterSummary.matches.has(node.id)) || view.nodes[0];
+  if (typeof cytoscape !== "function") {
+    renderWorkflowInspector(firstVisible);
+    if (workflowHint) {
+      workflowHint.textContent = "גרף הריצה אינו זמין כרגע. פרטי הרכיב מופיעים בחלונית.";
+      workflowHint.style.display = "block";
+    }
+    return;
+  }
 
   const visibleNodeIds = new Set(view.nodes.map((node) => node.id));
   const renderableRemovedEdges = (compareSummary.removedEdges || [])
@@ -2520,7 +2574,6 @@ function renderWorkflow(workflow) {
     renderWorkflowEdgeInspector(evt.target.data("edgeData"), view);
   });
 
-  const firstVisible = view.nodes.find((node) => filterSummary.matches.has(node.id)) || view.nodes[0];
   if (firstVisible) renderWorkflowInspector(firstVisible);
   requestAnimationFrame(() => focusWorkflowStart(firstVisible?.id));
 
@@ -7037,7 +7090,7 @@ function renderRunHistoryStrip(runs) {
     const item = document.createElement("div");
     const isBase = state.workflowCompare?.baseRun?.id === run.id;
     const isCompare = state.workflowCompare?.compareRun?.id === run.id;
-    item.className = `runHistoryItem${hasError ? " hasError" : ""}${hasAiReport ? " hasAiReport" : ""}${isBase ? " compareBase" : ""}${isCompare ? " compareCurrent" : ""}`;
+    item.className = `runHistoryItem${String(state.currentWorkflowMessageId) === String(run.id) ? " active" : ""}${hasError ? " hasError" : ""}${hasAiReport ? " hasAiReport" : ""}${isBase ? " compareBase" : ""}${isCompare ? " compareCurrent" : ""}`;
     item.dataset.runId = run.id;
     const time = run.created_at ? timeAgo(new Date(run.created_at)) : "";
     const msg = (run.user_message || "").slice(0, 60);
@@ -7097,7 +7150,7 @@ function clearWorkflowCompare(shouldRender = true) {
   if (shouldRender) renderWorkflow(state.lastWorkflow);
 }
 
-function showHistoricalRun(run, itemEl) {
+function showHistoricalRun(run, itemEl, options) {
   document.querySelectorAll(".runHistoryItem.active").forEach((el) => el.classList.remove("active"));
   if (itemEl) itemEl.classList.add("active");
 
@@ -7119,7 +7172,7 @@ function showHistoricalRun(run, itemEl) {
   state.lastWorkflow = run.workflow_log || null;
   state.currentWorkflowMessageId = run.id || null;
   state.fullLogVisible = false;
-  renderWorkflow(run.workflow_log || null);
+  renderWorkflow(run.workflow_log || null, options);
   renderWorkflowAiReport(run.workflow_log?.ai_report || null);
 }
 
@@ -10516,7 +10569,7 @@ function wireQa() {
 
 let qaLoadRequestId = 0;
 
-async function loadQaList() {
+async function loadQaList({ messageId = null } = {}) {
   const list = $("qaList");
   const refreshButton = $("refreshQa");
   const requestId = ++qaLoadRequestId;
@@ -10525,7 +10578,8 @@ async function loadQaList() {
   let messages;
   try {
     const filter = $("qaMessageFilter")?.value || "all";
-    const result = await api(`/api/qa/messages?filter=${encodeURIComponent(filter)}&limit=30`, { timeoutMs: 20_000 });
+    const query = messageId === null ? `filter=${encodeURIComponent(filter)}&limit=30` : `messageId=${encodeURIComponent(messageId)}`;
+    const result = await api(`/api/qa/messages?${query}`, { timeoutMs: 20_000 });
     if (requestId !== qaLoadRequestId) return;
     messages = result.messages || [];
   } catch (err) {
@@ -10543,6 +10597,7 @@ async function loadQaList() {
     return;
   }
 
+  let focusedCard = null;
   for (const msg of messages) {
     const card = document.createElement("div");
     card.className = "qaCard";
@@ -10567,7 +10622,9 @@ async function loadQaList() {
     card.querySelector(".qaRunBtn").addEventListener("click", () => runQa(msg.id, card));
     list.append(card);
     if (msg.qa_report) renderQaReport(msg.qa_report, msg.id, card);
+    if (String(msg.id) === String(messageId)) focusedCard = card;
   }
+  return focusedCard;
 }
 
 async function runQa(messageId, card) {

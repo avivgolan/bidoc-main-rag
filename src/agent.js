@@ -8,6 +8,7 @@ import { resolveMainAnswerCitations } from "./mainCitations.js";
 import { graphSearch, hybridSearch, saveMessage, updateMessage } from "./supabase.js";
 import { buildToolOrder, callN8nTool, extractLinks, buildInternalSourceUrl, isInternalProjectTool } from "./tools.js";
 import { runAlertAgent } from "./subagents/alert.js";
+import { collectLabComparison, isLabChatComparison } from "./labChatComparison.js";
 import { buildCompactRunTrace, logFullRunTrace } from "./runTrace.js";
 import {
   callInternalContentTool,
@@ -68,7 +69,23 @@ import { searchProjectKnowledgeFiles } from "./projectKnowledgeFiles.js";
 
 export const KNOWLEDGE_PLANNER_RESPONSE_FORMAT = { type: "json_object" };
 
-export async function runChatPipeline({ message, sessionId, userId = null, config, runId, sourcesEnabled = true, deepResearch = false, attachments = [], ephemeral = false, forceRag = false, executionMode = "production", persistChatHistory = true, knowledgeBaseOnly = false }) {
+export function planLabMeetingQuestion(question, config) {
+  if (config?.requestMode !== REQUEST_MODE_LAB || config?.qa?.sideEffectsAllowed !== false) return null;
+  const message = sanitizeMessage(question);
+  const settings = dataQuerySettings(config);
+  const routing = enforceAlertDataQueryTrustedOrigin(classifyDataQueryCapability(message, { settings }), config);
+  const exact = settings.enabled !== false && isDeterministicMeetingCapability(routing);
+  const semantic = config.meetingsEvidence?.enabled !== false && isPureMeetingEvidenceCapability(routing);
+  const mixed = settings.enabled !== false && config.meetingsEvidence?.enabled !== false && isDeterministicMeetingMixedCapability(routing);
+  if (!exact && !semantic && !mixed) return null;
+  const steps = [];
+  if (exact || mixed) steps.push({ id: "data_query", after: [], condition: null });
+  if (semantic || mixed) steps.push({ id: "meeting_evidence", after: mixed ? ["data_query"] : [], condition: mixed ? "verified_meeting_identity" : null });
+  if (!exact) steps.push({ id: "main_agent", after: ["meeting_evidence"], condition: "needs_synthesis" });
+  return { message, routing, route: exact ? "exact" : mixed ? "mixed" : "semantic", steps };
+}
+
+export async function runChatPipeline({ message, sessionId, userId = null, config, runId, sourcesEnabled = true, deepResearch = false, attachments = [], ephemeral = false, forceRag = false, executionMode = "production", persistChatHistory = true, knowledgeBaseOnly = false, labMeetingOperator = false }) {
   const pipelineStartedAt = Date.now();
   const ephemeralRun = ephemeral || executionMode === "qa" || persistChatHistory === false;
   // A Project request (see requestMode.js) has no MAIN connection. Its
@@ -105,6 +122,10 @@ export async function runChatPipeline({ message, sessionId, userId = null, confi
     attachments: attachments.map((item) => item.name)
   });
   const sanitized = sanitizeMessage(effectiveMessage);
+  const operatorPlan = labMeetingOperator && executionMode === "qa"
+    ? planLabMeetingQuestion(sanitized, config)
+    : null;
+  if (labMeetingOperator && !operatorPlan) throw new Error("lab_meeting_route_not_supported");
   const memoryLoadStartedAt = Date.now();
   emitRunEvent(runId, "sanitize", "Message sanitized", { changed: sanitized !== message, length: sanitized.length });
   const projectConversation = projectMode && !ephemeralRun
@@ -139,21 +160,33 @@ export async function runChatPipeline({ message, sessionId, userId = null, confi
 
   try {
     emitRunEvent(runId, "classifier", "Classifying message", {});
-    classification = await classifyMessage({
+    classification = operatorPlan ? {
+      ...heuristicClassification(sanitized),
+      type: "RAG",
+      standalone_query: sanitized,
+      tool_hint: "",
+      professional: false,
+      investigation: false
+    } : await classifyMessage({
       message: sanitized,
       context: buildClassifierContext(routingMemory, config.memory?.routingTokenBudget),
       config,
       telemetry: telemetryFor("classifier")
     });
-    emitRunEvent(runId, "classifier", "Classification completed", classification);
-    console.log(`[classifier] type=${classification.type} tool="${classification.tool_hint}" msg="${sanitized.slice(0, 70)}"`);
+    emitRunEvent(runId, "classifier", operatorPlan ? "Model classifier skipped by the Lab operator" : "Classification completed", classification);
+    if (config.qa?.logChatContent !== false) {
+      console.log(`[classifier] type=${classification.type} tool="${classification.tool_hint}" msg="${sanitized.slice(0, 70)}"`);
+    }
   } catch (error) {
     classification = { ...heuristicClassification(sanitized), standalone_query: sanitized };
     trace.push({ step: "classifier", ok: false, fallback: true, error: error.message });
     emitRunEvent(runId, "classifier", "Classifier failed, using local fallback", { error: error.message, classification });
-    console.log(`[classifier] FALLBACK (${error.message}) type=${classification.type} msg="${sanitized.slice(0, 70)}"`);
+    if (config.qa?.logChatContent !== false) {
+      console.log(`[classifier] FALLBACK (${error.message}) type=${classification.type} msg="${sanitized.slice(0, 70)}"`);
+    }
   }
-  const resolvedMessage = classification.standalone_query || sanitized;
+  const labComparison = isLabChatComparison(sanitized, config);
+  const resolvedMessage = labComparison ? sanitized : classification.standalone_query || sanitized;
   emitRunEvent(runId, "heuristic_override", trace.some((item) => item.step === "classifier" && item.fallback)
     ? "Heuristic classifier fallback applied"
     : "Heuristic override check completed", {
@@ -178,6 +211,7 @@ export async function runChatPipeline({ message, sessionId, userId = null, confi
     });
   }
   classification = enforceInvestigationMode(classification, resolvedMessage);
+  if (labComparison) classification = { ...classification, type: "RAG" };
   if (!sourcesEnabled && !deepResearch) {
     classification = { ...classification, type: "CHAT", professional: false, investigation: false };
     emitRunEvent(runId, "switch", "Project sources disabled by user", {});
@@ -252,7 +286,7 @@ export async function runChatPipeline({ message, sessionId, userId = null, confi
     result = await runLiteAgent({ message: resolvedMessage, memory, memorySummary, config, trace, runId, telemetryFor });
   } else {
     emitRunEvent(runId, "switch", "Routing to Main RAG Agent", { type: classification.type });
-    result = await runRagAgent({ message: resolvedMessage, sessionId, classification, memory, memorySummary, config, trace, runId, cacheContext, telemetryFor });
+    result = await runRagAgent({ message: resolvedMessage, sessionId, classification, memory, memorySummary, config, trace, runId, cacheContext, telemetryFor, operatorPlan });
   }
 
   result.answer = sanitizeCustomerFacingAnswer(result.answer, { hebrew: isHebrew(sanitized) });
@@ -372,7 +406,9 @@ export async function runChatPipeline({ message, sessionId, userId = null, confi
       ephemeral: ephemeralRun,
       recency: result.recency || null
     });
-    logFullRunTrace({ runId, sessionId, compact: runTrace, runEvents: finalRunEvents, openRouterCalls });
+    if (config.qa?.logChatContent !== false) {
+      logFullRunTrace({ runId, sessionId, compact: runTrace, runEvents: finalRunEvents, openRouterCalls });
+    }
   } catch (error) {
     console.warn("[run-trace] could not build the compact run trace:", error.message);
   }
@@ -609,7 +645,18 @@ async function tryRecentItemsRoute({ message, config, dataQueryRouting, runId, t
   }
 }
 
-async function runRagAgent({ message, sessionId, classification, memory, memorySummary, config, trace, runId, cacheContext, telemetryFor }) {
+async function runRagAgent({ message, sessionId, classification, memory, memorySummary, config, trace, runId, cacheContext, telemetryFor, operatorPlan = null }) {
+  if (isLabChatComparison(message, config)) {
+    const toolCalls = await collectLabComparison({ message, config, runId, telemetryFor });
+    const sourceQuality = buildSourceQualitySummary(toolCalls);
+    const { answer, mainSynthesis } = await synthesizeAnswer({
+      message, classification, memory: [], memorySummary: null, retrievalResults: null,
+      toolCalls, sources: [], sourceQuality, conflicts: [], config, trace, runId, cacheContext: null, telemetryFor,
+      evidenceInstructions: "Use only the two Lab tool results. State the verified meetingDate when provided even if no decision on the requested topic was found. Cite meeting and contract evidence separately with their provided labels or titles. An indexed contract decision is not a direct clause citation. If either branch failed or lacks relevant evidence, state that a comparison could not be verified. A meeting subject without an explicit decision is not a decision. Do not infer a decision about delay from a decision on a different subject or infer contractual terms from the wording of the question."
+    });
+    emitRunEvent(runId, "lab_comparison", "finished", { stage: "main_agent", status: mainSynthesis.status });
+    return { answer, mainSynthesis, toolCalls, sources: [], sourceQuality, conflicts: [], labComparison: true };
+  }
   const toolCalls = [];
   const sources = [];
   let hybridResults = null;
@@ -620,15 +667,15 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
   // tool selection, date scoping, and execution must not independently rediscover
   // different table capabilities during the same run.
   const dataQueryRequestSettings = dataQuerySettings(config);
-  const dataQueryRouting = enforceAlertDataQueryTrustedOrigin(classifyDataQueryCapability(message, {
+  const dataQueryRouting = operatorPlan?.routing || enforceAlertDataQueryTrustedOrigin(classifyDataQueryCapability(message, {
     hasDataQueryHint: hintedTools(classification).includes("data_query"),
     settings: dataQueryRequestSettings
   }), config);
   // "Latest / recent" questions read the newest items by their own date from the Project's
   // Company DB (ticket 08); a vector match would return the closest items, not the newest.
-  const recentItemsRoute = await tryRecentItemsRoute({ message, config, dataQueryRouting, runId, telemetryFor });
+  const recentItemsRoute = operatorPlan ? null : await tryRecentItemsRoute({ message, config, dataQueryRouting, runId, telemetryFor });
   const pureMeetingEvidenceRoute = !recentItemsRoute && isPureMeetingEvidenceCapability(dataQueryRouting);
-  const structuredDataQueryRoute = Boolean(recentItemsRoute) || shouldBypassGenericRetrieval({
+  const structuredDataQueryRoute = Boolean(operatorPlan || recentItemsRoute) || shouldBypassGenericRetrieval({
     message,
     classification,
     config,
@@ -645,7 +692,7 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
   }
 
   const toolsRuntime = config.n8n?.runtime || {};
-  const safetyPrecheckTools = buildSafetyPrecheckTools({
+  const safetyPrecheckTools = operatorPlan ? [] : buildSafetyPrecheckTools({
     structuredDataQueryRoute,
     toolsRuntime,
     classification
@@ -895,7 +942,9 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
   });
   const meetingsEvidenceTool = shouldRunMeetingEvidence ? ["meeting_evidence_search"] : [];
   // A recency answer is read straight from the date-ordered items: no further tools.
-  const tools = recentItemsRoute ? [] : buildMainProjectTools({
+  const tools = operatorPlan
+    ? [operatorPlan.steps[0].id === "meeting_evidence" ? "meeting_evidence_search" : "data_query"]
+    : recentItemsRoute ? [] : buildMainProjectTools({
     message,
     classification,
     config,
@@ -959,7 +1008,10 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
   // Mixed meeting requests are deliberately sequential. Data Query first
   // attests one exact meeting identity; only then may Meeting Evidence search
   // within that same record and project boundary.
-  if (meetingsEvidenceEnabled && isDeterministicMeetingMixedCapability(dataQueryRouting)) {
+  const hasScopedEvidenceStep = operatorPlan
+    ? operatorPlan.steps.some((step) => step.condition === "verified_meeting_identity")
+    : isDeterministicMeetingMixedCapability(dataQueryRouting);
+  if (meetingsEvidenceEnabled && hasScopedEvidenceStep) {
     const exactMeetingRecords = exactMeetingLookupRecords(toolCalls);
     const exactMeeting = exactMeetingRecords.length === 1 ? exactMeetingRecords[0] : null;
     const dataQueryCall = toolCalls.find((call) => call?.toolName === "data_query" && call.ok);
@@ -1373,6 +1425,16 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
         retryReason: null,
         attempts: []
       }
+    };
+  }
+  if (operatorPlan && (operatorPlan.route === "exact" ||
+    (operatorPlan.route === "mixed" ? !hasVerifiedSameMeetingEvidence(toolCalls) : !hasVerifiedMeetingEvidence(toolCalls)))) {
+    const reason = operatorPlan.route === "exact" ? "exact_meeting_result_unavailable" : "verified_meeting_evidence_unavailable";
+    emitRunEvent(runId, "main_agent", "Main Agent skipped by the Lab operator", { reason });
+    return {
+      answer: isHebrew(message) ? "לא נמצאה תוצאה מאומתת לשאלה במערך הבדיקה." : "No verified result was found in the Lab dataset.",
+      sources: [], toolCalls, sourceQuality, conflicts,
+      mainSynthesis: { status: "skipped", reason, integrityStatus: "not_applicable", attempts: [] }
     };
   }
   const synthesisToolCalls = pureMeetingEvidenceRoute
@@ -2607,7 +2669,7 @@ export function buildAlertAgentRequest({ message, classification }) {
   };
 }
 
-async function synthesizeAnswer({ message, classification, memory, memorySummary, retrievalResults, graphContext = [], toolCalls, sources, knowledgePlan, investigationPlan, sourceQuality, conflicts, exactInvoiceEnrichment = null, config, trace, runId, cacheContext, telemetryFor, knowledgeBaseOnly = false }) {
+async function synthesizeAnswer({ message, classification, memory, memorySummary, retrievalResults, graphContext = [], toolCalls, sources, knowledgePlan, investigationPlan, sourceQuality, conflicts, exactInvoiceEnrichment = null, config, trace, runId, cacheContext, telemetryFor, knowledgeBaseOnly = false, evidenceInstructions = "" }) {
   const successful = toolCalls.filter((call) => call.ok);
   const failed = toolCalls.filter((call) => !call.ok && !call.skipped);
   const skipped = toolCalls.filter((call) => call.skipped);
@@ -2615,7 +2677,7 @@ async function synthesizeAnswer({ message, classification, memory, memorySummary
     call.toolName === "data_query" &&
     call.data?.routing?.domain === "content_structured_lookup"
   );
-  const listIntent = !structuredLookup && isEntityListQuestion(message);
+  const listIntent = !evidenceInstructions && !structuredLookup && isEntityListQuestion(message);
   const retrievalLimit = contextRecordsLimitForQuestion({ config, listIntent, classification });
   const projectGraphFindings = buildProjectGraphFindings(graphContext, { listIntent });
   if (!config.openRouterApiKey) {
@@ -2644,7 +2706,7 @@ async function synthesizeAnswer({ message, classification, memory, memorySummary
     const instructions = knowledgeBaseOnly
       ? "The user requested only the Project Knowledge Base. Use only retrieved File evidence. Treat the question as a request, not as evidence. If the supplied Files do not support an answer, say so in the user's language. Cite any supported facts by their supplied source markers."
       : config.dashboardAnswerInstructions;
-    const systemPrompt = mainSystemPrompt(classification, config) + (instructions ? `\n\n${instructions}` : "");
+    const systemPrompt = [mainSystemPrompt(classification, config), instructions, evidenceInstructions].filter(Boolean).join("\n\n");
     const legacyMainPayload = {
       user_message: message,
       answer_mode: answerMode,
@@ -6347,6 +6409,16 @@ function buildWorkflowLog({ message, sanitized, saved, memory, memorySummary, cl
         answer: result.answer
       })
     );
+  } else if (result.labComparison) {
+    const [meeting, contracts] = toolCalls;
+    for (const [id, name, call] of [["meeting_evidence", "Meeting Evidence", meeting], ["contracts", "Contracts Evidence", contracts]]) {
+      nodes.push(workflowNode(id, name, "tool", call.ok ? "done" : "error", {}, {
+        status: call.data.status, evidence_count: call.data.evidence.length
+      }));
+    }
+    nodes.push(workflowNode("main_agent", "Main RAG Agent", "ai", mainWorkflowStatus(mainSynthesis), {
+      waits_for: ["meeting_evidence", "contracts"]
+    }, { completion: projectMainCompletionForWorkflow(mainSynthesis), answer: String(result.answer || "").slice(0, 800) }));
   } else {
     if (classification.urgency === "HIGH") {
       nodes.push(
@@ -6540,7 +6612,7 @@ function buildWorkflowLog({ message, sanitized, saved, memory, memorySummary, cl
   );
 
   const exactStepId = recentItemsCall ? "recent_items" : dataQueryCall ? "data_query" : "reranker";
-  const edges = isChat
+  let edges = isChat
     ? [
         ["chat_input", "sanitize"],
         ["sanitize", "save_message"],
@@ -6583,6 +6655,11 @@ function buildWorkflowLog({ message, sanitized, saved, memory, memorySummary, cl
         ["conflict_detection", "main_agent"],
         ["main_agent", "update_message"]
       ];
+
+  if (result.labComparison) {
+    edges = [...edges.slice(0, 6), ["switch", "meeting_evidence"], ["switch", "contracts"],
+      ["meeting_evidence", "main_agent"], ["contracts", "main_agent"], ["main_agent", "update_message"]];
+  }
 
   const activePrompts = {
     classifier: config.prompts?.classifier || null,
