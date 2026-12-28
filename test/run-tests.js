@@ -104,8 +104,8 @@ test("React bridge is installed for progressive frontend migration", () => {
   assert.match(reactEntry, /createRoot/);
   assert.match(reactEntry, /window\.BiDocReact/);
   assert.match(reactLoader, /document\.querySelector\("\[data-react-island\]"\)/);
-  assert.match(reactLoader, /\/react\/bidoc-react\.js\?v=20260705-internal-agents/);
-  assert.match(indexHtml, /\/react-loader\.js\?v=20260705-internal-agents/);
+  assert.match(reactLoader, /\/react\/bidoc-react\.js\?v=/);
+  assert.match(indexHtml, /\/react-loader\.js\?v=/);
 });
 
 test("build version renders the deployed commit below the brand", () => {

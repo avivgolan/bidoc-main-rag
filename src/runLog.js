@@ -76,6 +76,12 @@ export function getRunEvents(runId) {
   return [...(runs.get(runId) || [])];
 }
 
+export function discardRun(runId) {
+  closeRunSubscribers(runId);
+  runs.delete(runId);
+  runProjects.delete(runId);
+}
+
 export function recordRunHistory({ id, title, workflowLog = null, runEvents = null, createdAt = new Date().toISOString(), kind = "run" }) {
   if (!id) return;
   const item = {

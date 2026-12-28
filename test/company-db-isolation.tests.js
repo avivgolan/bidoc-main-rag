@@ -142,6 +142,20 @@ export function registerCompanyDbIsolationTests(test) {
     });
   });
 
+  test("company db: the Lab comparison question still uses only Company DB in Project chat", async () => {
+    await withServer(async ({ handler, calls }) => {
+      const message = "מה התאריך של הישיבה האחרונה בפרויקט ומה הוחלט בה לגבי עיכוב בלוח הזמנים? השווה את ההחלטה לסעיף הארכת משך הביצוע בחוזה, וציין מקור נפרד לפרוטוקול ולסעיף החוזה. אם אין מקור מאומת לאחד מהם, ציין זאת.";
+      const response = await request(handler, {
+        url: "/api/chat", headers: companyHeaders(), body: { message, labChatComparison: true }
+      });
+      assert.equal(response.status, 200);
+      assertOnlyCompanyDb(calls, COMPANY_A, "mixed question in Project chat");
+      assert.doesNotMatch(JSON.stringify(response.body), /lab_comparison|lab_contract_evidence/);
+      assert.ok(!calls.some((call) => new URL(call.url).searchParams.get("source_table")?.includes("contracts_documents")));
+      assert.ok(!calls.some((call) => JSON.stringify(call.body).includes("the two Lab tool results")));
+    });
+  });
+
   test("company db: explicit Knowledge Base chat reads only the requested Project's eligible Files", async () => {
     const member = {
       project_id: PROJECT_A,

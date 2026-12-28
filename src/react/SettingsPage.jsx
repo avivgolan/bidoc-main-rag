@@ -533,7 +533,7 @@ function AgentCard({ agent, models, form, update }) {
   const aiCfg = form.ai?.[agent.key] || {};
 
   return (
-    <article style={{
+    <article id={`agent-settings-${agent.key}`} tabIndex={-1} style={{
       ...s.card,
       display: "flex", flexDirection: "column", gap: 10,
       ...(agent.wide ? { gridColumn: "1 / -1" } : {}),
@@ -1747,11 +1747,29 @@ export function SettingsPage() {
   const [models, setModels] = useState([]);
   const [loading, setLoading] = useState(true);
   const [activeSection, setActiveSection] = useState("connections");
+  const [agentSettingsTarget, setAgentSettingsTarget] = useState(null);
   const [saveState, setSaveState] = useState("idle");
   const [configStatus, setConfigStatus] = useState({});
   const [modelStatus, setModelStatus] = useState("");
   const [scheduleAgentMeta, setScheduleAgentMeta] = useState({ persisted: false, snapshotId: "" });
   const fileRef = useRef(null);
+
+  useEffect(() => {
+    const openAgentSettings = ({ detail }) => {
+      setActiveSection("agents");
+      setAgentSettingsTarget(detail.agentId);
+    };
+    window.addEventListener("bidoc:agent-settings", openAgentSettings);
+    return () => window.removeEventListener("bidoc:agent-settings", openAgentSettings);
+  }, []);
+
+  useEffect(() => {
+    if (!agentSettingsTarget || loading || activeSection !== "agents") return;
+    const card = document.getElementById(`agent-settings-${agentSettingsTarget}`);
+    card?.scrollIntoView({ block: "start" });
+    card?.focus({ preventScroll: true });
+    setAgentSettingsTarget(null);
+  }, [activeSection, agentSettingsTarget, loading]);
 
   useEffect(() => {
     Promise.all([

@@ -1,0 +1,94 @@
+.agentCenter {
+  --agent-line: #dbe2d8;
+  --agent-soft: #f4f7f1;
+  --agent-green: #20614b;
+  --agent-ink: #192d25;
+}
+
+.agentCenterHeader,
+.agentCenterControls,
+.agentCenterActions,
+.agentCenterRunActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.agentCenterHeader {
+  align-items: center;
+  justify-content: space-between;
+  padding-block: 14px 20px;
+  border-block-end: 2px solid var(--agent-ink);
+}
+
+.agentCenterHeader h2 { margin: 0; font-size: clamp(1.65rem, 3vw, 2.4rem); }
+.agentCenterHeader h2 span { color: var(--agent-green); font-size: .48em; vertical-align: middle; }
+.agentCenterHeader p,
+.agentCenterDetails p { margin: 6px 0; color: var(--text-secondary); }
+.agentCenterControls { align-items: end; }
+.agentCenterControls label { display: grid; gap: 5px; font-size: .83rem; font-weight: 650; }
+.agentCenterControls label:first-child { flex: 1 1 170px; }
+.agentCenterControls input,
+.agentCenterControls select { min-width: 0; width: 100%; }
+.agentCenterNotice { min-height: 1.4em; margin: 0; color: var(--text-secondary); font-size: .86rem; }
+
+.agentCenterLayout { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(15.5rem, 1fr); gap: 18px; align-items: start; }
+.agentCenterTable { overflow-x: auto; border: 1px solid var(--agent-line); border-radius: 12px; background: var(--surface-2); }
+.agentCenterTable table { width: 100%; min-width: 460px; border-collapse: collapse; text-align: start; }
+.agentCenterTable th,
+.agentCenterTable td { padding: 13px 12px; text-align: start; border-block-end: 1px solid var(--agent-line); vertical-align: top; }
+.agentCenterTable thead th { font-size: .8rem; color: var(--text-secondary); white-space: nowrap; background: var(--agent-soft); }
+.agentCenterTable tbody tr:last-child > * { border-block-end: 0; }
+.agentCenterTable tbody th { font-weight: 500; }
+.agentCenterTable .isSelected { background: #eaf2e9; }
+.agentCenterTable .isSelected th { box-shadow: inset -3px 0 var(--agent-green); }
+.agentCenterTable small { display: block; margin-block-start: 5px; color: var(--text-secondary); font-size: .74rem; }
+.agentCenterModel { font-size: .77rem; overflow-wrap: anywhere; }
+
+.agentCenter button.agentCenterName,
+.agentCenterRunActions button {
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--agent-green);
+  text-decoration: underline;
+  text-underline-offset: .18em;
+}
+
+.agentCenterBadge { display: inline-block; padding: 3px 7px; border-radius: 5px; color: #46564f; background: #ebefec; font-size: .76rem; line-height: 1.3; }
+.agentCenterBadge:is([data-status="ok"], [data-status="done"]) { color: #18503a; background: #dbece0; }
+.agentCenterBadge:is([data-status="failed"], [data-status="error"], [data-status="truncated"]) { color: #842d26; background: #f8e5e0; }
+.agentCenterBadge:is([data-status="warning"], [data-status="retried"], [data-status="fallback"]) { color: #724a0e; background: #f8ecd2; }
+.agentCenterDetails { padding: 16px; border-block-start: 3px solid var(--agent-green); background: var(--surface-2); border-radius: 8px; }
+.agentCenterDetails h3 { margin: 0; font-size: 1.3rem; }
+.agentCenterDetails h4 { margin: 19px 0 4px; }
+.agentCenterDetails .agentCenterProbe { font-size: .8rem; }
+.agentCenterActions { margin-block-start: 14px; gap: 8px; }
+.agentCenterActions button { font-size: .8rem; }
+.agentCenterRuns { margin: 0; padding: 0; list-style: none; }
+.agentCenterRuns li { padding-block: 12px; border-block-start: 1px solid var(--agent-line); }
+.agentCenterRuns time,
+.agentCenterRuns small { color: var(--text-secondary); font-size: .77rem; }
+.agentCenterRuns small { display: block; margin-block-start: 4px; }
+.agentCenterRunActions { margin-block-start: 9px; font-size: .8rem; }
+.agentCenter :is(input, select, button):focus-visible { outline: 2px solid var(--agent-green); outline-offset: 3px; }
+.agentOperator { margin-block-start: 12px; border-block-start: 2px solid var(--agent-ink); padding-block-start: 18px; }
+.agentOperator h3, .agentOperator h4 { margin: 0 0 8px; }
+.agentOperator p { margin-block: 7px 12px; }
+.agentOperator form label { display: block; margin-block-end: 5px; font-weight: 650; }
+.agentOperatorInput { display: flex; flex-wrap: wrap; gap: 8px; }
+.agentOperatorInput input { flex: 1 1 15rem; min-width: 0; }
+.agentOperatorPlan { padding: 12px 14px; background: var(--agent-soft); }
+.agentOperatorPlan ol { margin-block: 8px 0; padding-inline-start: 1.5rem; }
+.agentOperatorPlan small, .agentOperatorMetrics, .agentOperatorSteps small { color: var(--text-secondary); }
+.agentOperatorVariants { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-block-start: 12px; }
+.agentOperatorVariants article { padding: 14px; border-block-start: 2px solid var(--agent-green); background: var(--surface-2); overflow-wrap: anywhere; }
+.agentOperatorSteps { padding-inline-start: 1.25rem; }
+.agentOperatorSteps li { padding-block: 3px; }
+.agentOperatorAnswer { border-block-start: 1px solid var(--agent-line); padding-block-start: 8px; }
+
+@media (max-width: 880px) {
+  .agentCenterLayout, .agentOperatorVariants { grid-template-columns: minmax(0, 1fr); }
+}

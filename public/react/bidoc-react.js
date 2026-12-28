@@ -8790,6 +8790,8 @@ function ne({ form: e, update: t, configStatus: n }) {
 function re({ agent: e, models: t, form: n, update: r }) {
 	let i = n.models?.[e.key] || "", a = n.prompts?.[e.key] || "", o = n.ai?.[e.key] || {};
 	return /* @__PURE__ */ (0, x.jsxs)("article", {
+		id: `agent-settings-${e.key}`,
+		tabIndex: -1,
 		style: {
 			...j.card,
 			display: "flex",
@@ -11620,11 +11622,24 @@ function ke() {
 	});
 }
 function Ae() {
-	let [e, t] = (0, b.useState)({}), [n, r] = (0, b.useState)([]), [i, a] = (0, b.useState)(!0), [o, s] = (0, b.useState)("connections"), [c, l] = (0, b.useState)("idle"), [u, d] = (0, b.useState)({}), [f, p] = (0, b.useState)(""), [m, h] = (0, b.useState)({
+	let [e, t] = (0, b.useState)({}), [n, r] = (0, b.useState)([]), [i, a] = (0, b.useState)(!0), [o, s] = (0, b.useState)("connections"), [c, l] = (0, b.useState)(null), [u, d] = (0, b.useState)("idle"), [f, p] = (0, b.useState)({}), [m, h] = (0, b.useState)(""), [g, _] = (0, b.useState)({
 		persisted: !1,
 		snapshotId: ""
-	}), g = (0, b.useRef)(null);
+	}), v = (0, b.useRef)(null);
 	(0, b.useEffect)(() => {
+		let e = ({ detail: e }) => {
+			s("agents"), l(e.agentId);
+		};
+		return window.addEventListener("bidoc:agent-settings", e), () => window.removeEventListener("bidoc:agent-settings", e);
+	}, []), (0, b.useEffect)(() => {
+		if (!c || i || o !== "agents") return;
+		let e = document.getElementById(`agent-settings-${c}`);
+		e?.scrollIntoView({ block: "start" }), e?.focus({ preventScroll: !0 }), l(null);
+	}, [
+		o,
+		c,
+		i
+	]), (0, b.useEffect)(() => {
 		Promise.all([
 			E("/api/settings").catch(() => null),
 			E("/api/openrouter/models").catch(() => ({ models: [] })),
@@ -11634,27 +11649,27 @@ function Ae() {
 				...o,
 				...i?.settings ? { scheduleAssignmentAgent: i.settings } : {}
 			} : null;
-			s && (t(O(s)), h({
+			s && (t(O(s)), _({
 				persisted: i?.persisted === !0,
 				snapshotId: i?.snapshotId || o?.scheduleAssignmentAgent?.snapshotId || ""
-			}), d({
+			}), p({
 				openRouter: s.openRouterConfigured,
 				supabase: s.supabaseConfigured,
 				contentSupabase: s.contentSupabaseConfigured
 			})), r(n?.models || []), a(!1);
 		});
 	}, []);
-	let _ = (0, b.useCallback)((e, n) => {
-		t((t) => D(t, e, n)), l("idle");
-	}, []), v = async () => {
-		l("saving");
+	let y = (0, b.useCallback)((e, n) => {
+		t((t) => D(t, e, n)), d("idle");
+	}, []), S = async () => {
+		d("saving");
 		try {
 			let n = await E("/api/settings", {
 				method: "PUT",
 				body: ee(e)
 			});
 			if (n?.settings) {
-				d({
+				p({
 					openRouter: n.settings.openRouterConfigured,
 					supabase: n.settings.supabaseConfigured,
 					contentSupabase: n.settings.contentSupabaseConfigured
@@ -11663,16 +11678,16 @@ function Ae() {
 				e?.settings && (t(O({
 					...n.settings,
 					scheduleAssignmentAgent: e.settings
-				})), h({
+				})), _({
 					persisted: e.persisted === !0,
 					snapshotId: e.snapshotId || ""
 				}));
 			}
-			l("saved"), setTimeout(() => l("idle"), 3e3);
+			d("saved"), setTimeout(() => d("idle"), 3e3);
 		} catch {
-			l("error");
+			d("error");
 		}
-	}, y = async () => {
+	}, C = async () => {
 		try {
 			let e = await E("/api/settings/reload", {
 				method: "POST",
@@ -11683,22 +11698,22 @@ function Ae() {
 				t(O({
 					...e.settings,
 					...n?.settings ? { scheduleAssignmentAgent: n.settings } : {}
-				})), h({
+				})), _({
 					persisted: n?.persisted === !0,
 					snapshotId: n?.snapshotId || e.settings.scheduleAssignmentAgent?.snapshotId || ""
-				}), d({
+				}), p({
 					openRouter: e.settings.openRouterConfigured,
 					supabase: e.settings.supabaseConfigured,
 					contentSupabase: e.settings.contentSupabaseConfigured
-				}), l("saved"), setTimeout(() => l("idle"), 2e3);
+				}), d("saved"), setTimeout(() => d("idle"), 2e3);
 			}
 		} catch {}
-	}, S = async () => {
+	}, w = async () => {
 		try {
 			let e = await E("/api/settings/export"), t = new Blob([JSON.stringify(e, null, 2)], { type: "application/json" }), n = document.createElement("a");
 			n.href = URL.createObjectURL(t), n.download = "bidoc-settings.json", n.click();
 		} catch {}
-	}, C = async (e) => {
+	}, T = async (e) => {
 		let n = e.target.files?.[0];
 		if (!n) return;
 		let r = await n.text();
@@ -11709,8 +11724,8 @@ function Ae() {
 			});
 			e?.settings && t(O(e.settings));
 		} catch {}
-		g.current && (g.current.value = "");
-	}, w = async (e) => {
+		v.current && (v.current.value = "");
+	}, k = async (e) => {
 		try {
 			let n = await E("/api/settings/preset/apply", {
 				method: "POST",
@@ -11718,7 +11733,7 @@ function Ae() {
 			});
 			n?.settings && t(O(n.settings));
 		} catch {}
-	}, T = async (t) => {
+	}, A = async (t) => {
 		try {
 			await E("/api/settings/preset", {
 				method: "POST",
@@ -11728,13 +11743,13 @@ function Ae() {
 				}
 			});
 		} catch {}
-	}, k = async () => {
-		p("טוען רשימת מודלים מ-OpenRouter...");
+	}, j = async () => {
+		h("טוען רשימת מודלים מ-OpenRouter...");
 		try {
 			let e = await E("/api/openrouter/models");
-			r(e?.models || []), p(`נטענו ${e?.models?.length || 0} מודלים`), setTimeout(() => p(""), 3e3);
+			r(e?.models || []), h(`נטענו ${e?.models?.length || 0} מודלים`), setTimeout(() => h(""), 3e3);
 		} catch {
-			p("שגיאה בטעינת מודלים");
+			h("שגיאה בטעינת מודלים");
 		}
 	};
 	if (i) return /* @__PURE__ */ (0, x.jsx)("div", {
@@ -11746,12 +11761,12 @@ function Ae() {
 		},
 		children: "טוען הגדרות..."
 	});
-	let A = {
+	let M = {
 		form: e,
-		update: _,
+		update: y,
 		models: n,
-		configStatus: u,
-		scheduleAgentMeta: m
+		configStatus: f,
+		scheduleAgentMeta: g
 	};
 	return /* @__PURE__ */ (0, x.jsxs)("div", {
 		dir: "rtl",
@@ -11762,17 +11777,17 @@ function Ae() {
 		children: [
 			/* @__PURE__ */ (0, x.jsx)("style", { children: "\n        @keyframes bidocFade { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }\n        @media (prefers-reduced-motion: reduce) {\n          [data-react-island=\"settings\"] * { animation-duration: .001ms !important; transition-duration: .001ms !important; }\n        }\n        @media (max-width: 720px) {\n          [data-bidoc-settings-layout] { flex-direction: column !important; }\n          [data-bidoc-settings-layout] > nav { width: 100% !important; flex-direction: row !important; overflow-x: auto; }\n        }\n      " }),
 			/* @__PURE__ */ (0, x.jsx)(Ee, {
-				saveState: c,
-				onSave: v,
-				onReload: y,
-				onExport: S,
-				onImport: C,
-				fileRef: g
+				saveState: u,
+				onSave: S,
+				onReload: C,
+				onExport: w,
+				onImport: T,
+				fileRef: v
 			}),
 			/* @__PURE__ */ (0, x.jsx)(Oe, {
-				configStatus: u,
+				configStatus: f,
 				form: e,
-				saveState: c
+				saveState: u
 			}),
 			/* @__PURE__ */ (0, x.jsxs)("div", {
 				"data-bidoc-settings-layout": !0,
@@ -11791,25 +11806,25 @@ function Ae() {
 						animation: "bidocFade .18s ease-out"
 					},
 					children: [
-						o === "connections" && /* @__PURE__ */ (0, x.jsx)(ne, { ...A }),
+						o === "connections" && /* @__PURE__ */ (0, x.jsx)(ne, { ...M }),
 						o === "agents" && /* @__PURE__ */ (0, x.jsx)(ie, {
-							...A,
-							onRefreshModels: k,
-							modelStatus: f
+							...M,
+							onRefreshModels: j,
+							modelStatus: m
 						}),
-						o === "contractsAgent" && /* @__PURE__ */ (0, x.jsx)(se, { ...A }),
-						o === "scheduleAgent" && /* @__PURE__ */ (0, x.jsx)(Se, { ...A }),
-						o === "retrieval" && /* @__PURE__ */ (0, x.jsx)(ce, { ...A }),
-						o === "content" && /* @__PURE__ */ (0, x.jsx)(le, { ...A }),
-						o === "tools" && /* @__PURE__ */ (0, x.jsx)(ue, { ...A }),
-						o === "memory" && /* @__PURE__ */ (0, x.jsx)(de, { ...A }),
-						o === "performance" && /* @__PURE__ */ (0, x.jsx)(me, { ...A }),
+						o === "contractsAgent" && /* @__PURE__ */ (0, x.jsx)(se, { ...M }),
+						o === "scheduleAgent" && /* @__PURE__ */ (0, x.jsx)(Se, { ...M }),
+						o === "retrieval" && /* @__PURE__ */ (0, x.jsx)(ce, { ...M }),
+						o === "content" && /* @__PURE__ */ (0, x.jsx)(le, { ...M }),
+						o === "tools" && /* @__PURE__ */ (0, x.jsx)(ue, { ...M }),
+						o === "memory" && /* @__PURE__ */ (0, x.jsx)(de, { ...M }),
+						o === "performance" && /* @__PURE__ */ (0, x.jsx)(me, { ...M }),
 						o === "presets" && /* @__PURE__ */ (0, x.jsx)(he, {
-							...A,
-							onApplyPreset: w,
-							onSavePreset: T
+							...M,
+							onApplyPreset: k,
+							onSavePreset: A
 						}),
-						o === "general" && /* @__PURE__ */ (0, x.jsx)(ge, { ...A })
+						o === "general" && /* @__PURE__ */ (0, x.jsx)(ge, { ...M })
 					]
 				}, o)]
 			})

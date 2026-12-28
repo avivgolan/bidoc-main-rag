@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { renderChatMarkdown } from "../public/chatMarkdown.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { bodyOf, fakeReq, fakeRes, installFakeFetch, jsonResponse } from "./support/handler-harness.js";
@@ -154,7 +155,7 @@ function mainRoute(state) {
     if (!rpc && MAIN_OWN.test(table)) {
       if (call.method === "POST") return jsonResponse([{ ...(call.body || {}), id: call.body?.id || `${table}-new` }], 201);
       if (call.method === "PATCH") return jsonResponse([{ ...(call.body || {}), id: url.searchParams.get("id")?.replace(/^eq\./, "") || "msg-1" }]);
-      if (table === "chat_messages_gf") return jsonResponse([labMessage()]);
+      if (table === "chat_messages_gf") return jsonResponse(state.chatRuns || [labMessage()]);
       if (table === "qa_reports") return jsonResponse([{ id: "r1", message_id: "msg-1", status: "done", report: { score: 3 }, created_at: NOW }]);
       if (table === "delay_claim_cases") return jsonResponse([{ id: "case-1", title: "תיק בדיקה", project_id: null, updated_at: NOW }]);
       if (table === "schedule_activity_assignment_reviews" && url.searchParams.get("select") === "source_project_id") {
@@ -172,13 +173,15 @@ function mainRoute(state) {
   };
 }
 
-async function withLab(fn, { seeded = true, env = {}, route = () => null } = {}) {
+async function withLab(fn, { seeded = true, env = {}, route = () => null, overrideMain = false } = {}) {
   useEnv(env);
   clearCompanyDbMetaCache();
   const state = { seeded, qa: {} };
   const originalWarn = console.warn;
   console.warn = () => {};
-  const fake = installFakeFetch((call) => mainRoute(state)(call) || route(call));
+  const fake = installFakeFetch(async (call) => overrideMain
+    ? (await route(call)) || mainRoute(state)(call)
+    : mainRoute(state)(call) || route(call));
   try {
     serverModule ||= await import("../src/server.js");
     resetSettingsForTests();
@@ -350,6 +353,338 @@ export function registerLabIsBackTests(test) {
     });
   });
 
+  test("lab meeting operator: compares two read-only runs and blocks Project callers before DB access", async () => {
+    await withLab(async ({ handler, calls }) => {
+      const url = "/api/lab/meeting-operator";
+      const run = (question, headers = labHeaders()) => request(handler, { url, headers, body: { question } });
+      assert.equal((await run("כמה ישיבות היו?", projectHeaders())).status, 403);
+      assert.equal((await run("כמה ישיבות היו?", anonymousHeaders())).status, 401);
+      assert.equal((await run("")).status, 400);
+      assert.equal((await run("מה החשבונית האחרונה?")).status, 422);
+      assert.equal(calls.length, 0);
+
+      const comparison = await run("כמה ישיבות היו?");
+      assert.equal(comparison.status, 200, JSON.stringify(comparison.body).slice(0, 400));
+      assert.deepEqual(comparison.body.plan, { route: "exact", steps: [{ id: "data_query", after: [], condition: null }] });
+      const { baseline, pilot } = comparison.body;
+      assert.equal(baseline.status, "complete");
+      assert.equal(pilot.status, "complete");
+      assert.equal(pilot.steps.find((step) => step.id === "classifier").reason, "operator_selected_route");
+      assert.equal(pilot.steps.find((step) => step.id === "main_agent").status, "skipped");
+      assert.equal(pilot.modelCalls, 0);
+      assertLabOnly(calls, "meeting operator");
+      assert.ok(calls.some((call) => call.origin === MAIN_DB && /data_index/.test(call.url)));
+      assert.ok(calls.some((call) => call.origin === MAIN_DB && /\/meetings\b/.test(call.url)));
+      assert.ok(calls.filter((call) => call.origin === MAIN_DB).every((call) => ["GET", "HEAD"].includes(call.method) || /\/rpc\//.test(call.url)));
+      assert.ok(!calls.some((call) => /chat_messages_gf|chat_session_memory|qa_runs/.test(call.url)));
+    });
+  });
+
+  test("lab meeting operator: mixed evidence is skipped when no single meeting is verified", async () => {
+    await withLab(async ({ handler, calls }) => {
+      const res = await request(handler, {
+        url: "/api/lab/meeting-operator", headers: labHeaders(),
+        body: { question: "מה הייתה הישיבה האחרונה ומה הוחלט באותה ישיבה?" }
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.plan.route, "mixed");
+      assert.deepEqual(res.body.plan.steps[1], { id: "meeting_evidence", after: ["data_query"], condition: "verified_meeting_identity" });
+      assert.equal(res.body.pilot.steps.find((step) => step.id === "meeting_evidence").reason, "exact_meeting_identity_unavailable");
+      assert.equal(res.body.pilot.steps.find((step) => step.id === "main_agent").status, "skipped");
+      assertLabOnly(calls, "mixed meeting operator");
+    });
+  });
+
+  test("lab meeting operator: semantic questions plan Meeting Evidence without Data Query", async () => {
+    await withLab(async ({ handler, calls }) => {
+      const res = await request(handler, {
+        url: "/api/lab/meeting-operator", headers: labHeaders(),
+        body: { question: "מה הוחלט בישיבה האחרונה?" }
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.plan, { route: "semantic", steps: [
+        { id: "meeting_evidence", after: [], condition: null },
+        { id: "main_agent", after: ["meeting_evidence"], condition: "needs_synthesis" }
+      ] });
+      assert.equal(res.body.pilot.steps.find((step) => step.id === "data_query").status, "not_run");
+      assert.equal(res.body.pilot.steps.find((step) => step.id === "main_agent").status, "skipped");
+      assertLabOnly(calls, "semantic meeting operator");
+    });
+  });
+
+  test("lab date-scoped chat: blank meeting decisions preserve explicit decisions only in Lab", async () => {
+    const answerDate = "2026-10-28";
+    const savedRunEvents = [];
+    const message = "מה הוחלט בישיבה בתאריך 28.10.2026? ציין רק החלטות מפורשות שנמצאו במקור.";
+    const route = (call) => {
+      const url = new URL(call.url);
+      if (url.pathname === "/rest/v1/chat_messages_gf" && call.method === "PATCH") {
+        savedRunEvents.push({ origin: call.origin, events: call.body.run_events || [] });
+      }
+      if (call.origin === MAIN_DB && url.pathname === "/rest/v1/email_attachments") {
+        assert.equal(call.method, "GET");
+        assert.equal(url.searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
+        assert.equal(url.searchParams.get("attachment_id"), 'in.("qa-protocol")');
+        return jsonResponse([{ project_id: LAB_PROJECT_ID, attachment_id: "qa-protocol", attachment_link: "https://documents.example/qa/protocol.pdf" }]);
+      }
+      if (url.pathname !== "/rest/v1/meetings" || !url.searchParams.getAll("meeting_date").length) return null;
+      assert.equal(call.method, "GET");
+      const projectId = call.origin === MAIN_DB ? LAB_PROJECT_ID : PROJECT_A;
+      assert.equal(url.searchParams.get("project_id"), `eq.${projectId}`);
+      const base = { project_id: projectId, meeting_date: answerDate, attachment_id: "qa-protocol" };
+      return jsonResponse([
+        { ...base, id: 1, subject: "החלטת בדיקה", decisions_made: "אושרה הארכה בת שבעה ימים." },
+        { ...base, id: 2, subject: "סעיף פתוח", decisions_made: null },
+        { ...base, id: 3, subject: "", decisions_made: " " }
+      ], 200, { "content-range": "0-2/3" });
+    };
+    await withLab(async ({ handler, calls }) => {
+      const ask = (headers) => request(handler, { url: "/api/chat", headers, body: { message } });
+      const lab = await ask(labHeaders());
+      assert.equal(lab.status, 200);
+      assert.match(lab.body.answer, /אושרה הארכה בת שבעה ימים/);
+      assert.match(lab.body.answer, /ב-2 סעיפים לא תועדה החלטה מפורשת/);
+      assert.match(lab.body.answer, /נושא ללא כותרת/);
+      assert.match(renderChatMarkdown(lab.body.answer), /href="https:\/\/documents\.example\/qa\/protocol\.pdf"/);
+      assert.deepEqual(lab.body.sources.map((source) => source.url), ["https://documents.example/qa/protocol.pdf"]);
+      const plans = savedRunEvents.flatMap(({ events }) => events).filter((event) => event.step === "lab_operator" && event.message === "plan");
+      assert.equal(plans.length, 1);
+      assert.equal(plans[0].data.route, "semantic");
+      assert.equal(plans[0].data.steps[0].reason, "dated_protocol");
+      assertLabOnly(calls, "date-scoped Lab chat");
+      calls.length = 0;
+      const project = await ask(projectHeaders());
+      assert.equal(project.status, 200);
+      assert.doesNotMatch(project.body.answer, /אושרה הארכה|documents\.example/);
+      assert.ok(!calls.some((call) => new URL(call.url).pathname === "/rest/v1/email_attachments"));
+      assert.ok(calls.some((call) => call.origin === COMPANY_A && new URL(call.url).pathname === "/rest/v1/meetings"));
+      assert.ok(calls.every((call) => call.origin !== MAIN_DB));
+      assert.ok(savedRunEvents.filter(({ origin }) => origin !== MAIN_DB).every(({ events }) => events.every((event) => event.step !== "lab_operator")));
+    }, { overrideMain: true, route });
+  });
+
+  test("lab contracts search separates alternative extension wording from schedule context", async () => {
+    const { labDatasetConfig } = await import("../src/requestMode.js");
+    const { runLabContractsEvidence } = await import("../src/subagents/contractsEvidence.js");
+    const config = labDatasetConfig({ supabaseUrl: MAIN_DB, supabaseServiceRoleKey: "test-key" });
+    const question = "השווה לסעיף הארכת משך הביצוע בחוזה";
+    const row = (id, index_text) => ({ id, project_id: LAB_PROJECT_ID, source_table: "contracts_documents", index_text });
+    const context = row(22, "הקבלן יסיים לפי לוח הזמנים. עבור פיגור בלוח הזמנים ישולם פיצוי יומי.");
+    const unrelated = row(25, "מועדי תשלום לקבלן לפי חשבון מאושר.");
+    const alternate = row(7, "שינוי מועד השלמת העבודות טעון אישור מראש ובכתב מהמזמין.");
+    const run = (rows) => runLabContractsEvidence({ config, question, request: async ({ path, options }) => {
+      assert.equal(options.method, "GET");
+      assert.equal(new URL(path, MAIN_DB).searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
+      return rows;
+    } });
+    const contextOnly = await run([unrelated, context]);
+    assert.equal(contextOnly.extensionEvidence, "context_only");
+    assert.deepEqual(contextOnly.evidence.map(({ reference, relevance }) => [reference, relevance]), [[22, "schedule_context_only"]]);
+    const mixed = await run([context, alternate, unrelated]);
+    assert.equal(mixed.extensionEvidence, "matched");
+    assert.deepEqual(mixed.evidence.map(({ reference, relevance }) => [reference, relevance]), [[7, "extension_language"], [22, "schedule_context_only"]]);
+    assert.equal((await run([unrelated])).extensionEvidence, "not_found");
+  });
+
+  test("lab latest meeting: distinguishes same-day coordination from a protocol", async () => {
+    const { labDatasetConfig } = await import("../src/requestMode.js");
+    const { findLaterScheduledMeeting } = await import("../src/labMeetingSchedule.js");
+    const config = labDatasetConfig({ supabaseUrl: MAIN_DB, supabaseServiceRoleKey: "test-key" });
+    const row = (title, primary_date, project_id = LAB_PROJECT_ID) => ({ title, primary_date, project_id, source_table: "whatsapp_analysis" });
+    let rows = [
+      row("פגישה שנקבעה להיום אך בוטלה", "2026-12-04T06:00:00Z"),
+      row("הקדמת פגישה מ־10.12.2026 ל־09.12.2026", "2026-12-08T06:00:00Z"),
+      row("סיכום ישיבה שהתקיימה", "2026-12-03T06:00:00Z"),
+      row("תיאום פגישה השבוע ללא תאריך מאומת", "2026-12-03T06:00:00Z"),
+      row("הקדמת פגישה להיום לשעה 10", "2026-12-01T23:33:34Z"),
+      row("פגישה תואמה ל־15.12.2026", "2026-12-03T06:00:00Z", PROJECT_A)
+    ];
+    const request = async ({ path, options }) => {
+      assert.equal(options.method, "GET");
+      assert.equal(new URL(path, MAIN_DB).searchParams.get("project_id"), "eq." + LAB_PROJECT_ID);
+      return rows;
+    };
+    const find = () => findLaterScheduledMeeting({ config, protocolDate: "2026-10-28", request });
+    assert.deepEqual(await find(), { date: "2026-12-02", status: "scheduled_only", source: "whatsapp_coordination" });
+    rows = [row("פגישה תואמה ל־05.12.2026", "2026-09-03T06:00:00Z")];
+    assert.equal((await find()).date, "2026-12-05");
+    rows = [row("תואמה ישיבה", "2026-12-01T06:00:00Z")];
+    assert.equal(await find(), null);
+  });
+
+  test("lab contracts chat: only MAIN reads, true overlap and a join before Main", async () => {
+    const question = "מה התאריך של הישיבה האחרונה בפרויקט ומה הוחלט בה לגבי עיכוב בלוח הזמנים? השווה את ההחלטה לסעיף הארכת משך הביצוע בחוזה.";
+    const contractUrl = "https://documents.example/qa/contract(1).pdf#page=5";
+    const protocolUrl = "https://documents.example/qa/meeting.pdf";
+    let clauseReadFinished = false;
+    let meetingReadFinished = false;
+    let mainCalled = false;
+    let saved;
+    const route = async (call) => {
+      const url = new URL(call.url);
+      if (call.origin === MAIN_DB && url.pathname === "/rest/v1/data_index" && url.searchParams.get("source_table") === "in.(whatsapp_analysis,emails)") {
+        assert.equal(call.method, "GET");
+        assert.equal(url.searchParams.get("project_id"), "eq." + LAB_PROJECT_ID);
+        return jsonResponse([{ project_id: LAB_PROJECT_ID, source_table: "whatsapp_analysis", title: "הקדמת פגישה להיום לשעה 10", primary_date: "2026-12-02T05:33:34Z" }]);
+      }
+      if (call.origin === MAIN_DB && url.pathname === "/rest/v1/data_index" && url.searchParams.has("source_table")) {
+        assert.equal(call.method, "GET");
+        assert.equal(url.searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
+        await new Promise((resolve) => setTimeout(resolve, 12));
+        clauseReadFinished = true;
+        return jsonResponse([
+          { id: 10, project_id: LAB_PROJECT_ID, source_table: "contracts_documents", source_id: "clause-5", title: "סעיף 5", index_text: "הארכת משך הביצוע טעונה אישור בכתב.", source_url: contractUrl },
+          { id: 12, project_id: LAB_PROJECT_ID, source_table: "contracts_documents", source_id: "clause-unsafe", title: "סעיף לא מאומת", index_text: "הארכת משך הביצוע טעונה אישור בכתב.", source_url: "https://user:secret@documents.example/qa/unsafe" },
+          { id: 22, project_id: LAB_PROJECT_ID, source_table: "contracts_documents", source_id: "clause-22-context", title: "סעיף 22", index_text: "פיגור בלוח הזמנים גורר פיצוי יומי." },
+          { id: 11, project_id: PROJECT_A, source_table: "contracts_documents", title: "FOREIGN_RECORD", index_text: "הארכת משך הביצוע" }
+        ]);
+      }
+      if (call.origin === MAIN_DB && url.pathname === "/rest/v1/email_attachments") {
+        assert.equal(call.method, "GET");
+        assert.equal(url.searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
+        assert.equal(url.searchParams.get("attachment_id"), 'in.("a1")');
+        return jsonResponse([
+          { project_id: PROJECT_A, attachment_id: "a1", attachment_link: "https://documents.example/qa/foreign.pdf" },
+          { project_id: LAB_PROJECT_ID, attachment_id: "wrong-attachment", attachment_link: "https://documents.example/qa/wrong.pdf" },
+          { project_id: LAB_PROJECT_ID, attachment_id: "a1", attachment_link: protocolUrl, original_file_name: "פרוטוקול בדיקה" }
+        ]);
+      }
+      if (call.origin === MAIN_DB && url.pathname === "/rest/v1/meetings") {
+        assert.equal(call.method, "GET");
+        assert.equal(url.searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
+        const row = { id: 1, project_id: LAB_PROJECT_ID, meeting_date: "2026-10-15", attachment_id: "a1", subject: "עיכוב ביצוע", decisions_made: "אושרה בקשת ארכה." };
+        if (url.searchParams.get("limit") === "1") {
+          assert.equal(url.searchParams.get("attachment_id"), "not.is.null");
+          return jsonResponse([row]);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        meetingReadFinished = true;
+        return jsonResponse([row, { ...row, id: 2, subject: "נושא ללא החלטה", decisions_made: null }], 200, { "content-range": "0-1/2" });
+      }
+      if (url.hostname === "openrouter.ai" && JSON.stringify(call.body).includes("the two Lab tool results")) {
+        assert.ok(clauseReadFinished && meetingReadFinished);
+        assert.match(JSON.stringify(call.body), /clause-5/);
+        assert.match(JSON.stringify(call.body), /clause-22-context/);
+        assert.match(JSON.stringify(call.body), /schedule_context_only/);
+        assert.match(JSON.stringify(call.body), /cannot establish permission, entitlement, or approval for an extension/);
+        assert.match(JSON.stringify(call.body), /2026-10-15/);
+        assert.match(JSON.stringify(call.body), /latest_available_protocol/);
+        assert.match(JSON.stringify(call.body), /2026-12-02/);
+        assert.match(JSON.stringify(call.body), /scheduled_only/);
+        assert.doesNotMatch(JSON.stringify(call.body), /FOREIGN_RECORD|user:secret|documents\.example/);
+        mainCalled = true;
+        return jsonResponse({ choices: [{ finish_reason: "stop", message: { content: "סיכום השוואה לפי שני המקורות." } }] });
+      }
+      if (call.origin === MAIN_DB && url.pathname === "/rest/v1/chat_messages_gf" && call.method === "PATCH") saved = call.body;
+      return null;
+    };
+    await withLab(async ({ handler, calls, state }) => {
+      const res = await request(handler, { url: "/api/chat", headers: labHeaders(), body: { message: question } });
+      assert.equal(res.status, 200);
+      assert.ok(mainCalled);
+      assert.deepEqual(res.body.sources.map((source) => source.url), [protocolUrl, contractUrl]);
+      const rendered = renderChatMarkdown(res.body.answer);
+      assert.ok(rendered.includes(`href="${protocolUrl}" target="_blank" rel="noopener noreferrer"`));
+      assert.ok(rendered.includes(`href="${contractUrl}" target="_blank" rel="noopener noreferrer"`));
+      assert.doesNotMatch(res.body.answer, /foreign\.pdf|wrong\.pdf|user:secret/);
+      assert.ok(saved?.ai_response?.includes(contractUrl));
+      assert.ok(saved?.ai_response?.includes(protocolUrl));
+      assert.ok(saved?.run_events?.length);
+      state.chatRuns = [labMessage(saved)];
+      const map = await request(handler, { method: "GET", url: "/api/lab/agent-map", headers: labHeaders() });
+      const [run] = map.body.runs;
+      assert.ok(run.comparison.overlapMs > 0);
+      assert.ok(run.comparison.waitMs >= run.comparison.overlapMs);
+      assert.equal(run.comparison.lastBranch, "meeting_evidence");
+      assert.equal(run.statuses.contracts, "done");
+      assert.equal(run.statuses.meeting_evidence, "done");
+      assert.ok(run.connections.includes("join_contracts"));
+      assert.ok(run.comparison.main.started >= run.comparison.meeting.finished);
+      assert.equal(run.operator.route, "comparison");
+      const steps = Object.fromEntries(run.operator.steps.map((step) => [step.id, step]));
+      assert.equal(steps.contracts.reason, "contract_comparison");
+      assert.deepEqual(steps.meeting_evidence.after, ["meeting_date"]);
+      assert.deepEqual(steps.main_agent.after, ["meeting_evidence", "contracts"]);
+      assert.ok(steps.meeting_evidence.startMs >= steps.meeting_date.startMs + steps.meeting_date.durationMs);
+      assert.ok(run.operator.overlaps.some(({ steps: overlapping, durationMs }) =>
+        overlapping.includes("meeting_evidence") && overlapping.includes("contracts") && durationMs > 0));
+      for (const id of steps.main_agent.after) assert.ok(steps.main_agent.startMs >= steps[id].startMs + steps[id].durationMs);
+      assertLabOnly(calls, "lab contracts chat");
+    }, { overrideMain: true, route });
+  });
+
+  test("lab agent map: reads only MAIN Lab runs and preserves recorded dependencies", async () => {
+    await withLab(async ({ handler, calls, state }) => {
+      const event = (step, message, data) => ({ step, message, data, time: NOW });
+      state.chatRuns = [
+        labMessage({ id: "mixed", run_events: [
+          event("tool_selection", "Project tools selected", { tools: ["data_query"] }),
+          event("n8n_tools", "Calling hinted/fallback tools in parallel", { tools: ["data_query"] }),
+          event("data_query", "Data Query Agent completed", { ok: true }),
+          event("meeting_evidence", "Same-meeting evidence handoff completed", { ok: true, status: "found" })
+        ] }),
+        labMessage({ id: "parallel", run_events: [
+          event("n8n_tools", "Calling hinted/fallback tools in parallel", { tools: ["data_query", "meeting_evidence_search"] }),
+          event("data_query", "Data Query Agent completed", { ok: true }),
+          event("meeting_evidence", "Meeting Evidence Agent completed", { ok: true, status: "found" })
+        ] }),
+        labMessage({ id: "skipped", run_events: [
+          event("meeting_evidence", "Same-meeting evidence handoff skipped", { reason: "exact_meeting_identity_unavailable" })
+        ] }),
+        labMessage({ id: "legacy", session_id: `bidoc:${PROJECT_A}:legacy` })
+      ];
+      const url = "/api/lab/agent-map";
+      const get = (headers) => request(handler, { method: "GET", url, headers });
+      const response = await get(labHeaders());
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body.runs.map(({ id }) => id), ["mixed", "parallel", "skipped"]);
+      const [mixed, parallel, skipped] = response.body.runs;
+      assert.equal(mixed.sameMeeting, "handoff");
+      assert.deepEqual(mixed.connections, ["exact", "same_meeting"]);
+      assert.deepEqual(mixed.parallelGroups, []);
+      assert.deepEqual(parallel.parallelGroups, [["data_query", "meeting_evidence"]]);
+      assert.equal(skipped.statuses.meeting_evidence, "waiting_skipped");
+      assert.equal(response.body.observations.contracts, 0);
+      assert.doesNotMatch(JSON.stringify(response.body), /יציקה|workflow_log|session_id/);
+      assertLabOnly(calls, "agent map");
+      assert.ok(calls.every((call) => call.method === "GET"));
+      calls.length = 0;
+      assert.equal((await get(projectHeaders())).status, 403);
+      assert.equal((await get(anonymousHeaders())).status, 401);
+      assert.equal(calls.length, 0);
+    });
+  });
+
+  test("lab agent center: reads saved Lab runs and probes MAIN without allowing Project requests", async () => {
+    await withLab(async ({ handler, calls }) => {
+      const url = "/api/lab/agent-center";
+      const get = (suffix = "", headers = labHeaders()) => request(handler, { method: "GET", url: url + suffix, headers });
+      const check = (agentId, headers = labHeaders()) => request(handler, { url, headers, body: { agentId } });
+
+      const summary = await get();
+      assert.equal(summary.status, 200);
+      assert.deepEqual(summary.body.agents.map((agent) => agent.id), ["classifier", "lite", "main", "data_query"]);
+      assert.deepEqual(summary.body.agents[0].runs, [{ id: "msg-1", date: NOW, status: "done", providerMs: null, tokens: null }]);
+      assert.deepEqual(summary.body.agents[1].runs, []);
+      assert.doesNotMatch(JSON.stringify(summary.body), /יציקה|workflow_log/);
+      assert.equal((await get("?runId=msg-1")).body.run.id, "msg-1");
+      assert.ok(calls.some((call) => new URL(call.url).searchParams.get("id") === "eq.msg-1"));
+      assert.equal((await get("?runId=missing")).status, 404);
+      assert.equal((await get("?runId=bad%26id")).status, 400);
+      assert.equal((await check("data_query")).body.status, "ok");
+      assert.ok(calls.some((call) => call.origin === MAIN_DB && call.method === "HEAD" && new URL(call.url).pathname === "/rest/v1/data_index"));
+      assert.equal((await check("openrouter_chat")).status, 400);
+      assertLabOnly(calls, "agent center");
+      assert.ok(calls.every((call) => ["GET", "HEAD"].includes(call.method)));
+
+      calls.length = 0;
+      assert.equal((await get("", projectHeaders())).status, 403);
+      assert.equal((await check("data_query", projectHeaders())).status, 403);
+      assert.equal((await get("", anonymousHeaders())).status, 401);
+      assert.equal(calls.length, 0);
+    });
+  });
+
   test("lab screens: history, QA, annotate and delay claims work on MAIN's own Lab tables", async () => {
     await withLab(async ({ handler, calls }) => {
       const get = (url) => request(handler, { method: "GET", url, headers: labHeaders() });
@@ -369,6 +704,8 @@ export function registerLabIsBackTests(test) {
       assert.equal(qaList.status, 200, JSON.stringify(qaList.body));
       assert.equal(qaList.body.messages[0].id, "msg-1");
       assert.equal(qaList.body.messages[0].qa_report.id, "r1", "existing QA reports are visible");
+      assert.equal((await get("/api/qa/messages?messageId=msg-1")).body.messages[0].qa_report.id, "r1");
+      assert.deepEqual((await get("/api/qa/messages?messageId=missing")).body.messages, []);
       assert.equal((await get("/api/qa/dislikes")).status, 200);
       const report = await get("/api/qa/msg-1/report");
       assert.equal(report.status, 200);

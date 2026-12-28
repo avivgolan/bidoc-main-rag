@@ -27,6 +27,7 @@ tags:
 - Main RAG uses `hybridSearch` with `classification.date_from` and `classification.date_to`.
 - Tool ordering comes from `buildToolOrder` in `src/tools.js`; high urgency forces `safety_report` then `alert`.
 - Main RAG calls project tools through `callProjectTool` in `src/agent.js`.
+- The authenticated Lab chat routes meeting-to-contract comparison questions to `src/labChatComparison.js`. The two branches start independently and Main receives both outcomes, including missing evidence or a read error, before synthesis. Contract evidence is read from allowlisted contract origins in the copied `data_index`, scoped to `LAB_PROJECT_ID` in MAIN. Latest-meeting questions resolve the date before the Meeting Evidence read. The agent map uses recorded timestamps to show overlap and the time Main spent waiting.
 - Workflow logs include a dedicated `alert_agent` node when the Alert subagent is called.
 - Quantitative RAG questions can trigger the internal `data_query` project tool; it runs through `callProjectTool`, not through an n8n webhook.
 - Workflow logs include a dedicated `data_query` database node when the Data Query Agent is called.
@@ -68,6 +69,7 @@ tags:
 
 ## Recent Changes
 
+- 2026-12-22 -- Connected Lab-only meeting and contract evidence retrieval to chat. The repeated local question recorded both branches in the agent map. Meeting Evidence verified the date, and the contract search returned no matching extension clause in the Lab dataset.
 - 2026-12-03 — Both Project Chat routes can use up to three ranked passages from one ready Project Knowledge Base File. The passages share one revision-checked original File citation. Compact synthesis shortens each passage when the request exceeds its budget.
 
 - 2026-09-01 -- Completed Phase 2 local live verification after fixing failure-path metric scope and broad tool duplication. Semantic and broad Main answers completed under the 24K prompt target, exact invoice stayed on Data Query with Main skipped, and 9 payload plus 10 integrity tests pass. Direct semantic citation links remain open; the default flag is still disabled and no deployment occurred.
