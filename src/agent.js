@@ -9,6 +9,7 @@ import { graphSearch, hybridSearch, saveMessage, updateMessage } from "./supabas
 import { buildToolOrder, callN8nTool, extractLinks, buildInternalSourceUrl, isInternalProjectTool } from "./tools.js";
 import { runAlertAgent } from "./subagents/alert.js";
 import { collectLabComparison, isLabChatComparison } from "./labChatComparison.js";
+import { appendLabSourceLinks, labMeetingSources } from "./labChatSources.js";
 import { buildCompactRunTrace, logFullRunTrace } from "./runTrace.js";
 import {
   callInternalContentTool,
@@ -648,14 +649,20 @@ async function tryRecentItemsRoute({ message, config, dataQueryRouting, runId, t
 async function runRagAgent({ message, sessionId, classification, memory, memorySummary, config, trace, runId, cacheContext, telemetryFor, operatorPlan = null }) {
   if (isLabChatComparison(message, config)) {
     const toolCalls = await collectLabComparison({ message, config, runId, telemetryFor });
+    const sources = uniqueByUrl(toolCalls.flatMap((call) => call.sources));
     const sourceQuality = buildSourceQualitySummary(toolCalls);
+    const modelToolCalls = toolCalls.map((call) => ({
+      ...call,
+      data: { ...call.data, evidence: call.data.evidence.map(({ url: _url, ...item }) => item) },
+      sources: []
+    }));
     const { answer, mainSynthesis } = await synthesizeAnswer({
       message, classification, memory: [], memorySummary: null, retrievalResults: null,
-      toolCalls, sources: [], sourceQuality, conflicts: [], config, trace, runId, cacheContext: null, telemetryFor,
+      toolCalls: modelToolCalls, sources: [], sourceQuality, conflicts: [], config, trace, runId, cacheContext: null, telemetryFor,
       evidenceInstructions: "Use only the two Lab tool results. State the verified meetingDate when provided even if no decision on the requested topic was found. Cite meeting and contract evidence separately with their provided labels or titles. An indexed contract decision is not a direct clause citation. If either branch failed or lacks relevant evidence, state that a comparison could not be verified. A meeting subject without an explicit decision is not a decision. Do not infer a decision about delay from a decision on a different subject or infer contractual terms from the wording of the question."
     });
     emitRunEvent(runId, "lab_comparison", "finished", { stage: "main_agent", status: mainSynthesis.status });
-    return { answer, mainSynthesis, toolCalls, sources: [], sourceQuality, conflicts: [], labComparison: true };
+    return { answer: appendLabSourceLinks(answer, sources, isHebrew(message)), mainSynthesis, toolCalls, sources, sourceQuality, conflicts: [], labComparison: true };
   }
   const toolCalls = [];
   const sources = [];
@@ -1002,7 +1009,7 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
   );
   for (const result of toolResults) {
     toolCalls.push(annotateToolCall(result));
-    sources.push(...result.sources);
+    if (result.toolName !== "meeting_evidence_search") sources.push(...result.sources);
   }
 
   // Mixed meeting requests are deliberately sequential. Data Query first
@@ -1223,6 +1230,8 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
       });
     }
   }
+  const meetingSources = uniqueByUrl(toolCalls.filter((call) => call.toolName === "meeting_evidence_search")
+    .flatMap((call) => call.sources || []));
   const exactSafetySources = buildExactSafetyDocumentSources(exactSafetyEnrichments);
   const uniqueSources = uniqueByUrl([
     ...exactInvoiceSources,
@@ -1409,8 +1418,8 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
       }
     );
     return {
-      answer: deterministicAnswer,
-      sources: uniqueSources,
+      answer: meetingAnswer ? appendLabSourceLinks(deterministicAnswer, meetingSources, isHebrew(message)) : deterministicAnswer,
+      sources: meetingAnswer ? uniqueByUrl([...uniqueSources, ...meetingSources]) : uniqueSources,
       toolCalls,
       knowledgePlan,
       investigationPlan,
@@ -1481,8 +1490,8 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
       })
     : meetingAnchoredAnswer;
   return {
-    answer,
-    sources: uniqueSources,
+    answer: appendLabSourceLinks(answer, meetingSources, isHebrew(message)),
+    sources: uniqueByUrl([...uniqueSources, ...meetingSources]),
     toolCalls,
     knowledgePlan,
     investigationPlan,
@@ -1773,7 +1782,7 @@ async function callProjectTool({
         skipped: result.status === "not_found",
         data: result,
         answer: evidenceText,
-        sources: []
+        sources: result.status === "found" ? await labMeetingSources(config, result.evidence, { hebrew: isHebrew(message) }) : []
       };
     } catch (error) {
       return { toolName, ok: false, error: error.message, data: null, sources: [] };
@@ -2885,7 +2894,7 @@ async function synthesizeAnswer({ message, classification, memory, memorySummary
     const citationResolution = resolveMainAnswerCitations(completion.content, {
       sourceMap: activeSourceMap,
       sources,
-      enforceCanonicalUrls: Boolean(activeSourceMap)
+      enforceCanonicalUrls: Boolean(activeSourceMap || evidenceInstructions)
     });
     const mainSynthesis = {
       status: completion.status,

@@ -1,6 +1,8 @@
 import { CONTRACT_QUESTION, isLabEvidenceRequest, readLabEvidenceRows, runLabContractsEvidence } from "./subagents/contractsEvidence.js";
 import { extractExplicitMeetingDate, formatMeetingCitation, runMeetingEvidenceAgent } from "./subagents/meeting.js";
 import { emitRunEvent } from "./runLog.js";
+import { isHebrew } from "./heuristics.js";
+import { labContractSources, labMeetingSources, labSourceUrl } from "./labChatSources.js";
 
 const meetingQuestion = /ישיב[התוא]|פרוטוקול|פגיש[התוא]|\bmeetings?\b|\bminutes\b/iu;
 const latestMeeting = /(?:ישיבה|פגישה)\s+האחרונה|(?:latest|last|most recent)\s+meeting/iu;
@@ -12,6 +14,7 @@ export function isLabChatComparison(message, config) {
 }
 
 export async function collectLabComparison({ message, config, runId, telemetryFor, request, meetingAgent = runMeetingEvidenceAgent }) {
+  const hebrew = isHebrew(message);
   const event = (stage, phase, data = {}) => emitRunEvent(runId, "lab_comparison", phase, { stage, ...data });
   async function runBranch(stage, read) {
     event(stage, "started");
@@ -49,9 +52,10 @@ export async function collectLabComparison({ message, config, runId, telemetryFo
       telemetry: telemetryFor("meeting_evidence"), configOverride: config
     });
     const evidence = (result.evidence || []).filter((item) => item.quote).sort((a, b) =>
-      Number(Boolean(b.decision_explicit)) - Number(Boolean(a.decision_explicit)));
-    return { status: result.status, meetingDate, evidence: evidence.slice(0, 12).map((item) => ({
-      citation: formatMeetingCitation(item), quote: String(item.quote || "").slice(0, 850),
+      Number(Boolean(b.decision_explicit)) - Number(Boolean(a.decision_explicit))).slice(0, 12);
+    const sources = result.status === "found" ? await labMeetingSources(config, evidence, { hebrew, request }) : [];
+    return { status: result.status, meetingDate, sources, evidence: evidence.map((item) => ({
+      citation: sources.find((source) => source.source_id === item.attachment_id)?.title || formatMeetingCitation(item), quote: String(item.quote || "").slice(0, 850),
       decisionExplicit: item.decision_explicit ?? null
     })) };
   });
@@ -59,8 +63,11 @@ export async function collectLabComparison({ message, config, runId, telemetryFo
   event("main_agent", "waiting", { dependencies: ["meeting_evidence", "contracts"] });
   const [meetingResult, contractResult] = await Promise.all([meeting, contracts]);
   event("main_agent", "ready");
+  const { sources: meetingSources = [], ...meetingData } = meetingResult;
   return [
-    { toolName: "lab_meeting_comparison", ok: meetingResult.status !== "error", data: meetingResult, sources: [] },
-    { toolName: "lab_contract_evidence", ok: contractResult.status !== "error", data: contractResult, sources: [] }
+    { toolName: "lab_meeting_comparison", ok: meetingResult.status !== "error", data: meetingData, sources: meetingSources },
+    { toolName: "lab_contract_evidence", ok: contractResult.status !== "error",
+      data: { ...contractResult, evidence: contractResult.evidence.map((item) => ({ ...item, url: labSourceUrl(item.url) })) },
+      sources: labContractSources(contractResult.evidence, hebrew) }
   ];
 }

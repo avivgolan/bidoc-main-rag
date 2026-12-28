@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { renderChatMarkdown } from "../public/chatMarkdown.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { bodyOf, fakeReq, fakeRes, installFakeFetch, jsonResponse } from "./support/handler-harness.js";
@@ -416,6 +417,12 @@ export function registerLabIsBackTests(test) {
     const message = "מה הוחלט בישיבה בתאריך 28.10.2026? ציין רק החלטות מפורשות שנמצאו במקור.";
     const route = (call) => {
       const url = new URL(call.url);
+      if (call.origin === MAIN_DB && url.pathname === "/rest/v1/email_attachments") {
+        assert.equal(call.method, "GET");
+        assert.equal(url.searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
+        assert.equal(url.searchParams.get("attachment_id"), 'in.("qa-protocol")');
+        return jsonResponse([{ project_id: LAB_PROJECT_ID, attachment_id: "qa-protocol", attachment_link: "https://documents.example/qa/protocol.pdf" }]);
+      }
       if (url.pathname !== "/rest/v1/meetings" || !url.searchParams.getAll("meeting_date").length) return null;
       assert.equal(call.method, "GET");
       const projectId = call.origin === MAIN_DB ? LAB_PROJECT_ID : PROJECT_A;
@@ -434,11 +441,14 @@ export function registerLabIsBackTests(test) {
       assert.match(lab.body.answer, /אושרה הארכה בת שבעה ימים/);
       assert.match(lab.body.answer, /ב-2 סעיפים לא תועדה החלטה מפורשת/);
       assert.match(lab.body.answer, /נושא ללא כותרת/);
+      assert.match(renderChatMarkdown(lab.body.answer), /href="https:\/\/documents\.example\/qa\/protocol\.pdf"/);
+      assert.deepEqual(lab.body.sources.map((source) => source.url), ["https://documents.example/qa/protocol.pdf"]);
       assertLabOnly(calls, "date-scoped Lab chat");
       calls.length = 0;
       const project = await ask(projectHeaders());
       assert.equal(project.status, 200);
-      assert.doesNotMatch(project.body.answer, /אושרה הארכה/);
+      assert.doesNotMatch(project.body.answer, /אושרה הארכה|documents\.example/);
+      assert.ok(!calls.some((call) => new URL(call.url).pathname === "/rest/v1/email_attachments"));
       assert.ok(calls.some((call) => call.origin === COMPANY_A && new URL(call.url).pathname === "/rest/v1/meetings"));
       assert.ok(calls.every((call) => call.origin !== MAIN_DB));
     }, { overrideMain: true, route });
@@ -446,6 +456,8 @@ export function registerLabIsBackTests(test) {
 
   test("lab contracts chat: only MAIN reads, true overlap and a join before Main", async () => {
     const question = "מה התאריך של הישיבה האחרונה בפרויקט ומה הוחלט בה לגבי עיכוב בלוח הזמנים? השווה את ההחלטה לסעיף הארכת משך הביצוע בחוזה.";
+    const contractUrl = "https://documents.example/qa/contract(1).pdf#page=5";
+    const protocolUrl = "https://documents.example/qa/meeting.pdf";
     let clauseReadFinished = false;
     let meetingReadFinished = false;
     let mainCalled = false;
@@ -458,8 +470,19 @@ export function registerLabIsBackTests(test) {
         await new Promise((resolve) => setTimeout(resolve, 12));
         clauseReadFinished = true;
         return jsonResponse([
-          { id: 10, project_id: LAB_PROJECT_ID, source_table: "contracts_documents", source_id: "clause-5", title: "סעיף 5", index_text: "הארכת משך הביצוע טעונה אישור בכתב." },
+          { id: 10, project_id: LAB_PROJECT_ID, source_table: "contracts_documents", source_id: "clause-5", title: "סעיף 5", index_text: "הארכת משך הביצוע טעונה אישור בכתב.", source_url: contractUrl },
+          { id: 12, project_id: LAB_PROJECT_ID, source_table: "contracts_documents", source_id: "clause-unsafe", title: "סעיף לא מאומת", index_text: "הארכת משך הביצוע טעונה אישור בכתב.", source_url: "https://user:secret@documents.example/qa/unsafe" },
           { id: 11, project_id: PROJECT_A, source_table: "contracts_documents", title: "FOREIGN_RECORD", index_text: "הארכת משך הביצוע" }
+        ]);
+      }
+      if (call.origin === MAIN_DB && url.pathname === "/rest/v1/email_attachments") {
+        assert.equal(call.method, "GET");
+        assert.equal(url.searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
+        assert.equal(url.searchParams.get("attachment_id"), 'in.("a1")');
+        return jsonResponse([
+          { project_id: PROJECT_A, attachment_id: "a1", attachment_link: "https://documents.example/qa/foreign.pdf" },
+          { project_id: LAB_PROJECT_ID, attachment_id: "wrong-attachment", attachment_link: "https://documents.example/qa/wrong.pdf" },
+          { project_id: LAB_PROJECT_ID, attachment_id: "a1", attachment_link: protocolUrl, original_file_name: "פרוטוקול בדיקה" }
         ]);
       }
       if (call.origin === MAIN_DB && url.pathname === "/rest/v1/meetings") {
@@ -475,7 +498,7 @@ export function registerLabIsBackTests(test) {
         assert.ok(clauseReadFinished && meetingReadFinished);
         assert.match(JSON.stringify(call.body), /clause-5/);
         assert.match(JSON.stringify(call.body), /2026-10-15/);
-        assert.doesNotMatch(JSON.stringify(call.body), /FOREIGN_RECORD/);
+        assert.doesNotMatch(JSON.stringify(call.body), /FOREIGN_RECORD|user:secret|documents\.example/);
         mainCalled = true;
         return jsonResponse({ choices: [{ finish_reason: "stop", message: { content: "סיכום השוואה לפי שני המקורות." } }] });
       }
@@ -486,6 +509,13 @@ export function registerLabIsBackTests(test) {
       const res = await request(handler, { url: "/api/chat", headers: labHeaders(), body: { message: question } });
       assert.equal(res.status, 200);
       assert.ok(mainCalled);
+      assert.deepEqual(res.body.sources.map((source) => source.url), [protocolUrl, contractUrl]);
+      const rendered = renderChatMarkdown(res.body.answer);
+      assert.ok(rendered.includes(`href="${protocolUrl}" target="_blank" rel="noopener noreferrer"`));
+      assert.ok(rendered.includes(`href="${contractUrl}" target="_blank" rel="noopener noreferrer"`));
+      assert.doesNotMatch(res.body.answer, /foreign\.pdf|wrong\.pdf|user:secret/);
+      assert.ok(saved?.ai_response?.includes(contractUrl));
+      assert.ok(saved?.ai_response?.includes(protocolUrl));
       assert.ok(saved?.run_events?.length);
       state.chatRuns = [labMessage(saved)];
       const map = await request(handler, { method: "GET", url: "/api/lab/agent-map", headers: labHeaders() });
