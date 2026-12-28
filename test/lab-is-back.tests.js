@@ -486,6 +486,32 @@ export function registerLabIsBackTests(test) {
     assert.equal((await run([unrelated])).extensionEvidence, "not_found");
   });
 
+  test("lab latest meeting: distinguishes same-day coordination from a protocol", async () => {
+    const { labDatasetConfig } = await import("../src/requestMode.js");
+    const { findLaterScheduledMeeting } = await import("../src/labMeetingSchedule.js");
+    const config = labDatasetConfig({ supabaseUrl: MAIN_DB, supabaseServiceRoleKey: "test-key" });
+    const row = (title, primary_date, project_id = LAB_PROJECT_ID) => ({ title, primary_date, project_id, source_table: "whatsapp_analysis" });
+    let rows = [
+      row("פגישה שנקבעה להיום אך בוטלה", "2026-12-04T06:00:00Z"),
+      row("הקדמת פגישה מ־10.12.2026 ל־09.12.2026", "2026-12-08T06:00:00Z"),
+      row("סיכום ישיבה שהתקיימה", "2026-12-03T06:00:00Z"),
+      row("תיאום פגישה השבוע ללא תאריך מאומת", "2026-12-03T06:00:00Z"),
+      row("הקדמת פגישה להיום לשעה 10", "2026-12-01T23:33:34Z"),
+      row("פגישה תואמה ל־15.12.2026", "2026-12-03T06:00:00Z", PROJECT_A)
+    ];
+    const request = async ({ path, options }) => {
+      assert.equal(options.method, "GET");
+      assert.equal(new URL(path, MAIN_DB).searchParams.get("project_id"), "eq." + LAB_PROJECT_ID);
+      return rows;
+    };
+    const find = () => findLaterScheduledMeeting({ config, protocolDate: "2026-10-28", request });
+    assert.deepEqual(await find(), { date: "2026-12-02", status: "scheduled_only", source: "whatsapp_coordination" });
+    rows = [row("פגישה תואמה ל־05.12.2026", "2026-09-03T06:00:00Z")];
+    assert.equal((await find()).date, "2026-12-05");
+    rows = [row("תואמה ישיבה", "2026-12-01T06:00:00Z")];
+    assert.equal(await find(), null);
+  });
+
   test("lab contracts chat: only MAIN reads, true overlap and a join before Main", async () => {
     const question = "מה התאריך של הישיבה האחרונה בפרויקט ומה הוחלט בה לגבי עיכוב בלוח הזמנים? השווה את ההחלטה לסעיף הארכת משך הביצוע בחוזה.";
     const contractUrl = "https://documents.example/qa/contract(1).pdf#page=5";
@@ -496,6 +522,11 @@ export function registerLabIsBackTests(test) {
     let saved;
     const route = async (call) => {
       const url = new URL(call.url);
+      if (call.origin === MAIN_DB && url.pathname === "/rest/v1/data_index" && url.searchParams.get("source_table") === "in.(whatsapp_analysis,emails)") {
+        assert.equal(call.method, "GET");
+        assert.equal(url.searchParams.get("project_id"), "eq." + LAB_PROJECT_ID);
+        return jsonResponse([{ project_id: LAB_PROJECT_ID, source_table: "whatsapp_analysis", title: "הקדמת פגישה להיום לשעה 10", primary_date: "2026-12-02T05:33:34Z" }]);
+      }
       if (call.origin === MAIN_DB && url.pathname === "/rest/v1/data_index" && url.searchParams.has("source_table")) {
         assert.equal(call.method, "GET");
         assert.equal(url.searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
@@ -522,7 +553,10 @@ export function registerLabIsBackTests(test) {
         assert.equal(call.method, "GET");
         assert.equal(url.searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
         const row = { id: 1, project_id: LAB_PROJECT_ID, meeting_date: "2026-10-15", attachment_id: "a1", subject: "עיכוב ביצוע", decisions_made: "אושרה בקשת ארכה." };
-        if (url.searchParams.get("limit") === "1") return jsonResponse([row]);
+        if (url.searchParams.get("limit") === "1") {
+          assert.equal(url.searchParams.get("attachment_id"), "not.is.null");
+          return jsonResponse([row]);
+        }
         await new Promise((resolve) => setTimeout(resolve, 25));
         meetingReadFinished = true;
         return jsonResponse([row, { ...row, id: 2, subject: "נושא ללא החלטה", decisions_made: null }], 200, { "content-range": "0-1/2" });
@@ -534,6 +568,9 @@ export function registerLabIsBackTests(test) {
         assert.match(JSON.stringify(call.body), /schedule_context_only/);
         assert.match(JSON.stringify(call.body), /cannot establish permission, entitlement, or approval for an extension/);
         assert.match(JSON.stringify(call.body), /2026-10-15/);
+        assert.match(JSON.stringify(call.body), /latest_available_protocol/);
+        assert.match(JSON.stringify(call.body), /2026-12-02/);
+        assert.match(JSON.stringify(call.body), /scheduled_only/);
         assert.doesNotMatch(JSON.stringify(call.body), /FOREIGN_RECORD|user:secret|documents\.example/);
         mainCalled = true;
         return jsonResponse({ choices: [{ finish_reason: "stop", message: { content: "סיכום השוואה לפי שני המקורות." } }] });

@@ -4,6 +4,7 @@ import { emitRunEvent } from "./runLog.js";
 import { isHebrew } from "./heuristics.js";
 import { labContractSources, labMeetingSources, labSourceUrl } from "./labChatSources.js";
 import { labOperatorStep, markLabStep, recordLabPlan } from "./labChatOperator.js";
+import { findLaterScheduledMeeting } from "./labMeetingSchedule.js";
 
 const meetingQuestion = /ישיב[התוא]|פרוטוקול|פגיש[התוא]|\bmeetings?\b|\bminutes\b/iu;
 const latestMeeting = /(?:ישיבה|פגישה)\s+האחרונה|(?:latest|last|most recent)\s+meeting/iu;
@@ -47,7 +48,7 @@ export async function collectLabComparison({ message, config, runId, telemetryFo
       markLabStep(config, runId, "meeting_date", "started");
       try {
         const [latest] = await readLabEvidenceRows(config, "meetings", {
-          select: "project_id,meeting_date", meeting_date: "not.is.null", order: "meeting_date.desc", limit: "1"
+          select: "project_id,meeting_date", meeting_date: "not.is.null", attachment_id: "not.is.null", order: "meeting_date.desc", limit: "1"
         }, request);
         meetingDate = extractExplicitMeetingDate(latest?.meeting_date) || null;
       } catch {
@@ -60,6 +61,7 @@ export async function collectLabComparison({ message, config, runId, telemetryFo
       if (!meetingDate) return { status: "not_found", evidence: [] };
     }
     markLabStep(config, runId, "meeting_evidence", "started");
+    const laterScheduledMeeting = needsDate ? findLaterScheduledMeeting({ config, protocolDate: meetingDate, request }) : null;
     const result = await meetingAgent({
       query: meetingDate ? (/[\u0590-\u05ff]/.test(message) ? `מה הוחלט בישיבה בתאריך ${meetingDate}?` : `What was decided in the meeting on ${meetingDate}?`) : message,
       dateFrom: meetingDate, dateTo: meetingDate, requireQuote: true,
@@ -68,7 +70,8 @@ export async function collectLabComparison({ message, config, runId, telemetryFo
     const evidence = (result.evidence || []).filter((item) => item.quote).sort((a, b) =>
       Number(Boolean(b.decision_explicit)) - Number(Boolean(a.decision_explicit))).slice(0, 12);
     const sources = result.status === "found" ? await labMeetingSources(config, evidence, { hebrew, request }) : [];
-    return { status: result.status, meetingDate, sources, evidence: evidence.map((item) => ({
+    return { status: result.status, meetingDate, dateBasis: needsDate ? "latest_available_protocol" : null,
+      laterScheduledMeeting: await laterScheduledMeeting, sources, evidence: evidence.map((item) => ({
       citation: sources.find((source) => source.source_id === item.attachment_id)?.title || formatMeetingCitation(item), quote: String(item.quote || "").slice(0, 850),
       decisionExplicit: item.decision_explicit ?? null
     })) };
