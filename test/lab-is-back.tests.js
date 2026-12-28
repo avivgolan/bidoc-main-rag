@@ -463,6 +463,29 @@ export function registerLabIsBackTests(test) {
     }, { overrideMain: true, route });
   });
 
+  test("lab contracts search separates alternative extension wording from schedule context", async () => {
+    const { labDatasetConfig } = await import("../src/requestMode.js");
+    const { runLabContractsEvidence } = await import("../src/subagents/contractsEvidence.js");
+    const config = labDatasetConfig({ supabaseUrl: MAIN_DB, supabaseServiceRoleKey: "test-key" });
+    const question = "השווה לסעיף הארכת משך הביצוע בחוזה";
+    const row = (id, index_text) => ({ id, project_id: LAB_PROJECT_ID, source_table: "contracts_documents", index_text });
+    const context = row(22, "הקבלן יסיים לפי לוח הזמנים. עבור פיגור בלוח הזמנים ישולם פיצוי יומי.");
+    const unrelated = row(25, "מועדי תשלום לקבלן לפי חשבון מאושר.");
+    const alternate = row(7, "שינוי מועד השלמת העבודות טעון אישור מראש ובכתב מהמזמין.");
+    const run = (rows) => runLabContractsEvidence({ config, question, request: async ({ path, options }) => {
+      assert.equal(options.method, "GET");
+      assert.equal(new URL(path, MAIN_DB).searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
+      return rows;
+    } });
+    const contextOnly = await run([unrelated, context]);
+    assert.equal(contextOnly.extensionEvidence, "context_only");
+    assert.deepEqual(contextOnly.evidence.map(({ reference, relevance }) => [reference, relevance]), [[22, "schedule_context_only"]]);
+    const mixed = await run([context, alternate, unrelated]);
+    assert.equal(mixed.extensionEvidence, "matched");
+    assert.deepEqual(mixed.evidence.map(({ reference, relevance }) => [reference, relevance]), [[7, "extension_language"], [22, "schedule_context_only"]]);
+    assert.equal((await run([unrelated])).extensionEvidence, "not_found");
+  });
+
   test("lab contracts chat: only MAIN reads, true overlap and a join before Main", async () => {
     const question = "מה התאריך של הישיבה האחרונה בפרויקט ומה הוחלט בה לגבי עיכוב בלוח הזמנים? השווה את ההחלטה לסעיף הארכת משך הביצוע בחוזה.";
     const contractUrl = "https://documents.example/qa/contract(1).pdf#page=5";
@@ -481,6 +504,7 @@ export function registerLabIsBackTests(test) {
         return jsonResponse([
           { id: 10, project_id: LAB_PROJECT_ID, source_table: "contracts_documents", source_id: "clause-5", title: "סעיף 5", index_text: "הארכת משך הביצוע טעונה אישור בכתב.", source_url: contractUrl },
           { id: 12, project_id: LAB_PROJECT_ID, source_table: "contracts_documents", source_id: "clause-unsafe", title: "סעיף לא מאומת", index_text: "הארכת משך הביצוע טעונה אישור בכתב.", source_url: "https://user:secret@documents.example/qa/unsafe" },
+          { id: 22, project_id: LAB_PROJECT_ID, source_table: "contracts_documents", source_id: "clause-22-context", title: "סעיף 22", index_text: "פיגור בלוח הזמנים גורר פיצוי יומי." },
           { id: 11, project_id: PROJECT_A, source_table: "contracts_documents", title: "FOREIGN_RECORD", index_text: "הארכת משך הביצוע" }
         ]);
       }
@@ -506,6 +530,9 @@ export function registerLabIsBackTests(test) {
       if (url.hostname === "openrouter.ai" && JSON.stringify(call.body).includes("the two Lab tool results")) {
         assert.ok(clauseReadFinished && meetingReadFinished);
         assert.match(JSON.stringify(call.body), /clause-5/);
+        assert.match(JSON.stringify(call.body), /clause-22-context/);
+        assert.match(JSON.stringify(call.body), /schedule_context_only/);
+        assert.match(JSON.stringify(call.body), /cannot establish permission, entitlement, or approval for an extension/);
         assert.match(JSON.stringify(call.body), /2026-10-15/);
         assert.doesNotMatch(JSON.stringify(call.body), /FOREIGN_RECORD|user:secret|documents\.example/);
         mainCalled = true;
