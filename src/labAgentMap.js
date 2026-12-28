@@ -1,3 +1,5 @@
+import { LAB_OPERATOR_CONDITIONS, LAB_OPERATOR_NODES, LAB_OPERATOR_REASONS, LAB_OPERATOR_ROUTES } from "./labChatOperator.js";
+
 const trackedNodes = ["classifier", "switch", "data_query", "meeting_evidence", "main_agent", "lite_agent"];
 const trackedTools = { data_query: "data_query", meeting_evidence_search: "meeting_evidence" };
 const outcomes = new Set(["done", "skipped", "error", "warning", "retried", "fallback", "truncated"]);
@@ -58,7 +60,7 @@ function projectRun(run) {
   }
 
   return {
-    id: String(run.id), date: run.created_at || null, statuses: status, connections: [...new Set(connections)], parallelGroups, comparison,
+    id: String(run.id), date: run.created_at || null, statuses: status, connections: [...new Set(connections)], parallelGroups, comparison, operator: projectOperator(events, time, status),
     sameMeeting: mixed ? missingIdentity ? "missing_identity" : "handoff" : null,
     completedAt: { data_query: time(dataEvent), meeting_evidence: time(meetingEvent) }
   };
@@ -91,4 +93,44 @@ function toolStatus(result) {
   if (result?.insufficientEvidence || result?.status === "partial") return "warning";
   if (result?.ok === true) return "done";
   return "not_recorded";
+}
+
+
+const recordedOutcomes = { found: "done", not_found: "no_evidence", done: "done", no_evidence: "no_evidence", error: "error", fallback: "fallback", retried: "retried", truncated: "truncated" };
+
+function projectOperator(events, eventTime, statuses) {
+  const logs = events.filter((event) => event.step === "lab_operator");
+  const plan = logs.findLast((event) => event.message === "plan");
+  if (!LAB_OPERATOR_ROUTES.has(plan?.data?.route) || !Array.isArray(plan.data.steps)) return null;
+  const stamp = (event) => { const value = eventTime(event); return value === null ? null : Date.parse(value); };
+  const measured = plan.data.steps.slice(0, 24).flatMap((step) => {
+    if (!LAB_OPERATOR_NODES.has(step?.id) || !LAB_OPERATOR_REASONS.has(step.reason)) return [];
+    const began = logs.find((event) => event.message === "started" && event.data?.id === step.id);
+    const ended = logs.findLast((event) => event.message === "finished" && event.data?.id === step.id);
+    const search = step.id === "hybrid_search" ? events.filter((event) => event.step === "hybrid_search") : [];
+    const recent = step.id === "recent_items" ? events.filter((event) => event.step === "recent_items") : [];
+    const started = stamp(began || search.find((event) => event.message === "Running Hybrid Search") || recent.find((event) => String(event.message ?? "").startsWith("Recency question: reading")));
+    const completed = search.find((event) => event.message === "Hybrid Search completed") || recent.find((event) => event.message === "Date-ordered read completed");
+    const failed = search.find((event) => event.message === "Hybrid Search failed") || recent.find((event) => event.message === "Date-ordered read failed, using the ordinary route");
+    const finished = stamp(ended || completed || failed);
+    const outcome = ended?.data?.outcome;
+    const status = Object.hasOwn(recordedOutcomes, outcome) ? recordedOutcomes[outcome]
+      : (completed && "done") || (failed && "error") || statuses[step.id] || "not_recorded";
+    return [{ id: step.id, reason: step.reason, after: Array.isArray(step.after) ? step.after.filter((id) => LAB_OPERATOR_NODES.has(id)) : [],
+      condition: LAB_OPERATOR_CONDITIONS.has(step.condition) ? step.condition : null, status, started, finished }];
+  });
+  const origin = Math.min(...measured.map(({ started }) => started ?? Infinity));
+  const overlaps = [];
+  measured.forEach((left, index) => {
+    if (left.started === null || left.finished === null) return;
+    for (const right of measured.slice(index + 1)) {
+      if (right.started === null || right.finished === null) continue;
+      const offset = Math.min(left.finished, right.finished) - Math.max(left.started, right.started);
+      if (offset > 0) overlaps.push({ steps: [left.id, right.id], durationMs: offset });
+    }
+  });
+  return { route: plan.data.route, overlaps, steps: measured.map(({ started, finished, ...step }) => ({ ...step,
+    startMs: started === null ? null : started - origin,
+    durationMs: started === null || finished === null ? null : Math.max(0, finished - started)
+  })) };
 }

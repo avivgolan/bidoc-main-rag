@@ -23,7 +23,7 @@ import {
 } from "./calendarHelpers.js?v=20260610-cal1";
 import { cleanChatUrl, renderChatMarkdown } from "./chatMarkdown.js?v=20260725-invoice-link1";
 import { createAgentCenter } from "./agent-center.js?v=2";
-import { createAgentMap } from "./agent-map.js?v=1";
+import { createAgentMap } from "./agent-map.js?v=2";
 
 const SUB_AGENTS = [
   {

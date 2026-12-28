@@ -490,7 +490,10 @@ async function handleApi(req, res, url) {
     }
     const runId = body.runId || `run_${Date.now()}_${Math.random().toString(16).slice(2)}`;
     const cfg = buildRequestConfig(req, body);
-    if (isLabModeRequest(req)) cfg.labChatComparison = true;
+    if (isLabModeRequest(req)) {
+      cfg.labChatComparison = true;
+      cfg.labChatOperator = true;
+    }
     // A Project request reads its history from the Project's Company DB, so it may
     // only use a session BiDoc tagged for its own Project (bidoc:<projectId>:...).
     // A Lab chat keeps its own untagged sessions in MAIN.

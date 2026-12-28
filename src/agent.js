@@ -10,6 +10,7 @@ import { buildToolOrder, callN8nTool, extractLinks, buildInternalSourceUrl, isIn
 import { runAlertAgent } from "./subagents/alert.js";
 import { collectLabComparison, isLabChatComparison } from "./labChatComparison.js";
 import { appendLabSourceLinks, labMeetingSources } from "./labChatSources.js";
+import { LAB_OPERATOR_NODES, labOperatorEnabled, labOperatorStep, markLabStep, meetingPlanSteps, recordLabPlan } from "./labChatOperator.js";
 import { buildCompactRunTrace, logFullRunTrace } from "./runTrace.js";
 import {
   callInternalContentTool,
@@ -32,7 +33,7 @@ import {
 } from "./subagents/dataQuery.js";
 import { dataQueryFinancialTypeForStoredValue } from "./subagents/dataQueryFinancialLexicon.js";
 import { DATA_QUERY_EXCEPTION_CURRENCY, DATA_QUERY_EXCEPTION_VAT_RATE } from "./subagents/dataQueryMetadata.js";
-import { formatMeetingCitation, runMeetingEvidenceAgent } from "./subagents/meeting.js";
+import { extractExplicitMeetingDate, formatMeetingCitation, runMeetingEvidenceAgent } from "./subagents/meeting.js";
 import { runExceptionEvidenceAgent } from "./subagents/exceptionEvidence.js";
 import { runConsultantReportEvidenceAgent } from "./subagents/consultantReportEvidence.js";
 import {
@@ -72,7 +73,10 @@ export const KNOWLEDGE_PLANNER_RESPONSE_FORMAT = { type: "json_object" };
 
 export function planLabMeetingQuestion(question, config) {
   if (config?.requestMode !== REQUEST_MODE_LAB || config?.qa?.sideEffectsAllowed !== false) return null;
-  const message = sanitizeMessage(question);
+  return buildLabMeetingPlan(sanitizeMessage(question), config);
+}
+
+function buildLabMeetingPlan(message, config) {
   const settings = dataQuerySettings(config);
   const routing = enforceAlertDataQueryTrustedOrigin(classifyDataQueryCapability(message, { settings }), config);
   const exact = settings.enabled !== false && isDeterministicMeetingCapability(routing);
@@ -123,7 +127,7 @@ export async function runChatPipeline({ message, sessionId, userId = null, confi
     attachments: attachments.map((item) => item.name)
   });
   const sanitized = sanitizeMessage(effectiveMessage);
-  const operatorPlan = labMeetingOperator && executionMode === "qa"
+  let operatorPlan = labMeetingOperator && executionMode === "qa"
     ? planLabMeetingQuestion(sanitized, config)
     : null;
   if (labMeetingOperator && !operatorPlan) throw new Error("lab_meeting_route_not_supported");
@@ -212,7 +216,10 @@ export async function runChatPipeline({ message, sessionId, userId = null, confi
     });
   }
   classification = enforceInvestigationMode(classification, resolvedMessage);
-  if (labComparison) classification = { ...classification, type: "RAG" };
+  if (labOperatorEnabled(config) && sourcesEnabled && !deepResearch && !labComparison && !attachments.length) {
+    operatorPlan ??= buildLabMeetingPlan(resolvedMessage, config);
+  }
+  if (labComparison || operatorPlan) classification = { ...classification, type: "RAG" };
   if (!sourcesEnabled && !deepResearch) {
     classification = { ...classification, type: "CHAT", professional: false, investigation: false };
     emitRunEvent(runId, "switch", "Project sources disabled by user", {});
@@ -280,11 +287,15 @@ export async function runChatPipeline({ message, sessionId, userId = null, confi
 
   let result;
   if (memoryCommand) {
+    recordLabPlan(config, runId, "memory", [labOperatorStep("memory_write", "memory_command")]);
     emitRunEvent(runId, "memory_write", "Explicit memory action verified", { kind: memoryCommand.kind, ok: memoryCommand.ok });
     result = { answer: explicitMemoryResponse(memoryCommand, sanitized), sources: [], toolCalls: [], memoryAction: true };
   } else if (classification.type === "CHAT") {
     emitRunEvent(runId, "switch", "Routing to Lite Agent", { type: classification.type });
+    recordLabPlan(config, runId, "lite", [labOperatorStep("lite_agent", sourcesEnabled ? "conversation" : "sources_off")]);
+    markLabStep(config, runId, "lite_agent", "started");
     result = await runLiteAgent({ message: resolvedMessage, memory, memorySummary, config, trace, runId, telemetryFor });
+    markLabStep(config, runId, "lite_agent", "finished", trace.some((entry) => entry.step === "liteAgent" && entry.fallback) ? "fallback" : "done");
   } else {
     emitRunEvent(runId, "switch", "Routing to Main RAG Agent", { type: classification.type });
     result = await runRagAgent({ message: resolvedMessage, sessionId, classification, memory, memorySummary, config, trace, runId, cacheContext, telemetryFor, operatorPlan });
@@ -656,14 +667,24 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
       data: { ...call.data, evidence: call.data.evidence.map(({ url: _url, ...item }) => item) },
       sources: []
     }));
+    markLabStep(config, runId, "main_agent", "started");
     const { answer, mainSynthesis } = await synthesizeAnswer({
       message, classification, memory: [], memorySummary: null, retrievalResults: null,
       toolCalls: modelToolCalls, sources: [], sourceQuality, conflicts: [], config, trace, runId, cacheContext: null, telemetryFor,
       evidenceInstructions: "Use only the two Lab tool results. State the verified meetingDate when provided even if no decision on the requested topic was found. Cite meeting and contract evidence separately with their provided labels or titles. An indexed contract decision is not a direct clause citation. If either branch failed or lacks relevant evidence, state that a comparison could not be verified. A meeting subject without an explicit decision is not a decision. Do not infer a decision about delay from a decision on a different subject or infer contractual terms from the wording of the question."
     });
     emitRunEvent(runId, "lab_comparison", "finished", { stage: "main_agent", status: mainSynthesis.status });
+    markLabStep(config, runId, "main_agent", "finished", mainSynthesis.status);
     return { answer: appendLabSourceLinks(answer, sources, isHebrew(message)), mainSynthesis, toolCalls, sources, sourceQuality, conflicts: [], labComparison: true };
   }
+  if (operatorPlan) recordLabPlan(config, runId, operatorPlan.route, meetingPlanSteps(operatorPlan, Boolean(extractExplicitMeetingDate(message))));
+  const runTool = !labOperatorEnabled(config) ? callProjectTool : async (params) => {
+    const id = params.toolName === "meeting_evidence_search" ? "meeting_evidence" : params.toolName;
+    markLabStep(config, runId, id, "started");
+    const result = await callProjectTool(params);
+    markLabStep(config, runId, id, "finished", result.skipped || result.data?.status === "not_found" ? "no_evidence" : result.ok ? "done" : "error");
+    return result;
+  };
   const toolCalls = [];
   const sources = [];
   let hybridResults = null;
@@ -706,7 +727,7 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
   });
   const safetyResults = await Promise.all(
     safetyPrecheckTools.map((toolName) =>
-      callProjectTool({ toolName, message, classification, sessionId, config, runId, cacheContext, telemetryFor }).then((result) => {
+      runTool({ toolName, message, classification, sessionId, config, runId, cacheContext, telemetryFor }).then((result) => {
         emitRunEvent(runId, "safety_precheck", `Safety precheck ${toolName} completed`, {
           ok: result.ok, skipped: result.skipped || false, error: result.error || null
         });
@@ -962,6 +983,18 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
     dataQuerySettingsOverride: dataQueryRequestSettings,
     dataQueryRoutingOverride: dataQueryRouting
   });
+  if (!operatorPlan && labOperatorEnabled(config)) {
+    const hinted = hintedTools(classification);
+    const selected = [...new Set([...safetyPrecheckTools, ...tools])].map((tool) => ({
+      id: tool === "meeting_evidence_search" ? "meeting_evidence" : tool,
+      reason: hinted.includes(tool) ? "classifier_hint" : plannerTools.includes(tool) ? "knowledge_plan" : "tool_policy"
+    })).filter(({ id }) => LAB_OPERATOR_NODES.has(id));
+    const steps = recentItemsRoute ? [labOperatorStep("recent_items", "dated_items")]
+      : [...(!structuredDataQueryRoute ? [labOperatorStep("hybrid_search", "general_search")] : []),
+          ...selected.map(({ id, reason }) => labOperatorStep(id, reason, !structuredDataQueryRoute && !safetyPrecheckTools.includes(id) ? ["hybrid_search"] : []))];
+    if (!recentItemsRoute) steps.push(labOperatorStep("main_agent", "synthesis", steps.map(({ id }) => id), "needs_synthesis"));
+    recordLabPlan(config, runId, recentItemsRoute ? "recency" : "general", steps);
+  }
   emitRunEvent(runId, "tool_selection", "Project tools selected", {
     tools,
     external_tools_allowed: config.qa?.externalToolsAllowed !== false
@@ -969,7 +1002,7 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
   emitRunEvent(runId, "n8n_tools", "Calling hinted/fallback tools in parallel", { tools });
   const toolResults = await Promise.all(
     tools.map((toolName) =>
-      callProjectTool({
+      runTool({
         toolName,
         message,
         classification,
@@ -1023,7 +1056,7 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
     const exactMeeting = exactMeetingRecords.length === 1 ? exactMeetingRecords[0] : null;
     const dataQueryCall = toolCalls.find((call) => call?.toolName === "data_query" && call.ok);
     if (exactMeeting) {
-      const meetingEvidenceResult = await callProjectTool({
+      const meetingEvidenceResult = await runTool({
         toolName: "meeting_evidence_search",
         message,
         classification,
@@ -1449,6 +1482,7 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
   const synthesisToolCalls = pureMeetingEvidenceRoute
     ? toolCalls.filter((call) => call?.toolName === "meeting_evidence_search")
     : toolCalls;
+  markLabStep(config, runId, "main_agent", "started");
   const synthesis = await synthesizeAnswer({
     message,
     classification,
@@ -1469,6 +1503,7 @@ async function runRagAgent({ message, sessionId, classification, memory, memoryS
     cacheContext,
     telemetryFor
   });
+  markLabStep(config, runId, "main_agent", "finished", synthesis.mainSynthesis.status);
   const groundedAnswer = appendConflictWarnings(
     appendExactInvoiceEnrichment(synthesis.answer, exactInvoiceEnrichment),
     conflicts,

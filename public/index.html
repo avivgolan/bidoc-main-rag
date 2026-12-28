@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="/styles.css?v=20260705-internal-agents" />
     <link rel="stylesheet" href="/dashboard.css?v=20261004" />
     <link rel="stylesheet" href="/agent-center.css?v=2" />
-    <link rel="stylesheet" href="/agent-map.css?v=1" />
+    <link rel="stylesheet" href="/agent-map.css?v=2" />
   </head>
   <body>
     <a class="skipLink" href="#chatMain">דלג לתוכן הצ׳אט</a>
@@ -325,6 +325,7 @@
           <button type="button" data-map-action="step" hidden>השלב הבא</button>
         </div>
         <p id="agentMapStatus" class="agentMapStatus" role="status"></p>
+        <section class="agentMapPlan" data-map-plan aria-label="תכנית האופרייטור" hidden></section>
         <div class="agentMapLayout">
           <div class="agentMapBoard" data-map-board>
             <svg data-map-edges aria-label="חיבורים בין רכיבי הצ׳אט" role="img"></svg>
@@ -810,6 +811,6 @@
     <script src="https://unpkg.com/cytoscape@3.29.2/dist/cytoscape.min.js"></script>
     <script src="https://unpkg.com/cytoscape-dagre@2.5.0/cytoscape-dagre.js"></script>
     <script src="/react-loader.js?v=20261203-agent-center" type="module"></script>
-    <script src="/app.js?v=20261222-lab-agents" type="module"></script>
+    <script src="/app.js?v=20261228-lab-operator" type="module"></script>
   </body>
 </html>

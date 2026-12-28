@@ -118,3 +118,16 @@
   .agentMapNode strong { font-size: .8rem; }
   .agentMapNode small, .agentMapNode span { font-size: .68rem; }
 }
+
+.agentMapPlan { border: 1px solid #b8cbbb; border-inline-start: 4px solid #37674f; background: #f8fbf7; color: #173429; padding: 14px 16px; margin-block: 0 18px; border-radius: 10px; }
+.agentMapPlan[hidden] { display: none; }
+.agentMapPlan header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 20px; }
+.agentMapPlan h3, .agentMapPlan p { margin: 0; }
+.agentMapPlan header p { color: #365746; font-size: .85rem; }
+.agentMapPlan ol { list-style: none; display: grid; margin: 10px 0 0; padding: 0; }
+.agentMapPlan li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 32%); align-items: center; gap: 8px 20px; border-top: 1px solid #dbe6db; padding-block: 8px; }
+.agentMapPlan li p, .agentMapPlan li small { color: #365746; font-size: .83rem; }
+.agentMapPlanTiming { display: grid; gap: 4px; }
+.agentMapPlanTrack { height: 6px; position: relative; border-radius: 99px; background: #dde8dd; direction: ltr; }
+.agentMapPlanTrack i { position: absolute; left: var(--start); width: var(--span); height: 100%; border-radius: inherit; background: #37674f; }
+@media (max-width: 540px) { .agentMapPlan li { grid-template-columns: minmax(0, 1fr); } }

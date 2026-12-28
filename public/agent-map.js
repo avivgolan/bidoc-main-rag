@@ -33,6 +33,32 @@ const date = new Intl.DateTimeFormat("he-IL", { dateStyle: "short", timeStyle: "
 const dateText = (value) => value && Number.isFinite(Date.parse(value)) ? date.format(new Date(value)) : "מועד לא זמין";
 const elapsed = (ms) => ms < 1000 ? `${ms} מ״ש` : `${(ms / 1000).toFixed(2)} שנ׳`;
 
+const routeName = {
+  comparison: "השוואת ישיבה וחוזה", exact: "שליפה מדויקת", mixed: "זיהוי ישיבה ושליפת ראיות", semantic: "ראיות מישיבות",
+  lite: "שיחה קצרה", general: "חיפוש כללי בפרויקט", recency: "פריטים אחרונים לפי תאריך", memory: "פעולת זיכרון"
+};
+const stepNames = { meeting_date: "זיהוי תאריך הישיבה", hybrid_search: "חיפוש במסמכי הפרויקט", recent_items: "שליפת פריטים אחרונים",
+  memory_write: "זיכרון", alert: "סוכן התראות", meetings: "חיפוש ישיבות", emails: "מיילים", whatsapp_messages: "WhatsApp",
+  financial_transactions: "תנועות כספיות", consultants_reports: "דוחות יועצים", exceptions_report: "דוח חריגים",
+  quality_control: "בקרת איכות", safety_report: "דוחות בטיחות", submittals: "הגשות" };
+const conditions = {
+  verified_meeting_identity: "רק אם זוהתה ישיבה אחת",
+  verified_meeting_date: "רק אם נמצא תאריך מאומת",
+  needs_synthesis: "רק אם נדרש ניסוח נוסף"
+};
+const stepName = (id) => components[id]?.name || stepNames[id] || id;
+const reasons = {
+  meeting_identity: "השאלה דורשת לזהות ישיבה אחת לפני שליפת תוכנה.", structured_fact: "השאלה מבקשת נתון מדויק מרשומות הישיבות.",
+  same_meeting: "הראיות צריכות להגיע מאותה ישיבה שאומתה.", dated_protocol: "השאלה דורשת פרוטוקול מתאריך מסוים.",
+  meeting_evidence: "השאלה מבקשת תוכן או החלטה מישיבה.", synthesis: "ניסוח נדרש אם הממצאים אינם מספיקים לתשובה ישירה.",
+  latest_meeting_date: "צריך לזהות את הישיבה האחרונה לפי תאריך הרשומה.",
+  contract_comparison: "השאלה דורשת סעיף חוזה להשוואה מול הפרוטוקול.", join_comparison: "התשובה משווה בין תוצאת החוזה לתוצאת הישיבה.",
+  sources_off: "מקורות הפרויקט כובו בפנייה הזאת.", conversation: "המסווג זיהה שיחה קצרה.",
+  general_search: "השאלה דורשת חיפוש רחב במקורות הפרויקט.", dated_items: "הבקשה מחפשת פריטים אחרונים במיון לפי תאריך.",
+  memory_command: "הבקשה היא פעולת זיכרון מפורשת.", classifier_hint: "סיווג השאלה הצביע על מקור הנתונים הזה.",
+  knowledge_plan: "תכנית החיפוש זיהתה את המקור הזה כרלוונטי.", tool_policy: "כללי הניתוב של החיפוש הכללי בחרו בכלי הזה."
+};
+
 export function createAgentMap(panel, { api, escapeHtml }) {
   const board = panel.querySelector("[data-map-board]");
   const svg = panel.querySelector("[data-map-edges]");
@@ -40,6 +66,7 @@ export function createAgentMap(panel, { api, escapeHtml }) {
   const linkList = panel.querySelector("[data-map-links]");
   const inspector = panel.querySelector("[data-map-inspector]");
   const status = panel.querySelector("#agentMapStatus");
+  const plan = panel.querySelector("[data-map-plan]");
   const modeButtons = [...panel.querySelectorAll("[data-map-mode]")];
   const picker = panel.querySelector("#agentMapRun");
   const refresh = panel.querySelector('[data-map-action="refresh"]');
@@ -111,8 +138,30 @@ export function createAgentMap(panel, { api, escapeHtml }) {
     return "קיים";
   }
 
+  function renderPlan(operator) {
+    if (!plan) return;
+    plan.hidden = !operator;
+    if (!operator) { plan.replaceChildren(); return; }
+    const last = Math.max(1, ...operator.steps.map((step) => (step.startMs || 0) + (step.durationMs || 0)));
+    const overlap = operator.overlaps.length
+      ? operator.overlaps.slice(0, 6).map((entry) => entry.steps.map(stepName).join(" + ") + " · " + elapsed(entry.durationMs)).join(" | ")
+      : "לא נמדדה חפיפה בין השלבים";
+    const rows = operator.steps.map((step) => {
+      const dependencies = step.after.length ? "ממתין ל־" + step.after.map(stepName).join(" ול־") : "ללא תלות";
+      const wait = [dependencies, conditions[step.condition]].filter(Boolean).join(" · ");
+      const start = Number.isFinite(step.startMs) ? Math.max(0, Math.min(100, step.startMs / last * 100)) : 0;
+      const span = Number.isFinite(step.durationMs) ? Math.max(0, Math.min(100 - start, step.durationMs / last * 100)) : 0;
+      const timing = step.durationMs === null ? statuses[step.status] || "לא נמדד" : elapsed(step.durationMs) + " · " + (statuses[step.status] || "הסתיים");
+      return '<li><div><strong><bdi>' + escapeHtml(stepName(step.id)) + '</bdi></strong><p>' + escapeHtml(reasons[step.reason] || "") +
+        '</p><small>' + escapeHtml(wait) + '</small></div><div class="agentMapPlanTiming"><small>' + escapeHtml(timing) +
+        '</small><div class="agentMapPlanTrack" aria-hidden="true"><i style="--start:' + start + '%;--span:' + span + '%"></i></div></div></li>';
+    }).join("");
+    plan.innerHTML = '<header><h3>' + escapeHtml(routeName[operator.route] || "תכנית האופרייטור") + '</h3><p>' + escapeHtml(overlap) + '</p></header><ol>' + rows + '</ol>';
+  }
+
   function render() {
     const run = activeRun();
+    renderPlan(mode === "run" && run?.operator);
     for (const button of modeButtons) button.setAttribute("aria-pressed", String(button.dataset.mapMode === mode));
     picker.closest("label").hidden = mode !== "run";
     picker.disabled = !result?.runs.length;
@@ -182,8 +231,8 @@ export function createAgentMap(panel, { api, escapeHtml }) {
     try {
       result = await api("/api/lab/agent-map", { timeoutMs: 20_000 });
       const runs = result.runs;
-      if (!runs.some((run) => run.id === runId)) runId = (runs.find((run) => run.sameMeeting) || runs[0])?.id ?? null;
-      picker.replaceChildren(...runs.map((run) => new Option(dateText(run.date) + (run.comparison ? " · ישיבות וחוזים" : run.sameMeeting ? " · ישיבה וראיות" : ""), run.id)));
+      if (!runs.some((run) => run.id === runId)) runId = (runs.find((run) => run.operator) || runs.find((run) => run.sameMeeting) || runs[0])?.id ?? null;
+      picker.replaceChildren(...runs.map((run) => new Option(dateText(run.date) + (run.operator ? " · " + routeName[run.operator.route] : run.comparison ? " · ישיבות וחוזים" : run.sameMeeting ? " · ישיבה וראיות" : ""), run.id)));
       if (runId !== null) picker.value = runId;
     } catch {
       fetchFailed = true;

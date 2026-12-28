@@ -3,6 +3,7 @@ import { extractExplicitMeetingDate, formatMeetingCitation, runMeetingEvidenceAg
 import { emitRunEvent } from "./runLog.js";
 import { isHebrew } from "./heuristics.js";
 import { labContractSources, labMeetingSources, labSourceUrl } from "./labChatSources.js";
+import { labOperatorStep, markLabStep, recordLabPlan } from "./labChatOperator.js";
 
 const meetingQuestion = /ישיב[התוא]|פרוטוקול|פגיש[התוא]|\bmeetings?\b|\bminutes\b/iu;
 const latestMeeting = /(?:ישיבה|פגישה)\s+האחרונה|(?:latest|last|most recent)\s+meeting/iu;
@@ -15,9 +16,18 @@ export function isLabChatComparison(message, config) {
 
 export async function collectLabComparison({ message, config, runId, telemetryFor, request, meetingAgent = runMeetingEvidenceAgent }) {
   const hebrew = isHebrew(message);
+  const explicitDate = extractExplicitMeetingDate(message);
+  const needsDate = explicitDate === null && latestMeeting.test(message);
+  recordLabPlan(config, runId, "comparison", [
+    ...(needsDate ? [labOperatorStep("meeting_date", "latest_meeting_date")] : []),
+    labOperatorStep("meeting_evidence", needsDate || explicitDate ? "dated_protocol" : "meeting_evidence", needsDate ? ["meeting_date"] : [], needsDate ? "verified_meeting_date" : null),
+    labOperatorStep("contracts", "contract_comparison"),
+    labOperatorStep("main_agent", "join_comparison", ["meeting_evidence", "contracts"])
+  ]);
   const event = (stage, phase, data = {}) => emitRunEvent(runId, "lab_comparison", phase, { stage, ...data });
   async function runBranch(stage, read) {
     event(stage, "started");
+    if (stage === "contracts") markLabStep(config, runId, stage, "started");
     let result;
     try {
       result = await read();
@@ -25,15 +35,16 @@ export async function collectLabComparison({ message, config, runId, telemetryFo
       result = { status: "error", evidence: [] };
     }
     event(stage, "finished", { status: result.status, count: result.evidence.length });
+    markLabStep(config, runId, stage, "finished", result.status);
     return result;
   }
 
   const meeting = runBranch("meeting_evidence", async () => {
-    const explicitDate = extractExplicitMeetingDate(message);
     if (explicitDate === undefined) return { status: "error", evidence: [] };
     let meetingDate = explicitDate || null;
-    if (explicitDate === null && latestMeeting.test(message)) {
+    if (needsDate) {
       event("meeting_date", "started");
+      markLabStep(config, runId, "meeting_date", "started");
       try {
         const [latest] = await readLabEvidenceRows(config, "meetings", {
           select: "project_id,meeting_date", meeting_date: "not.is.null", order: "meeting_date.desc", limit: "1"
@@ -41,11 +52,14 @@ export async function collectLabComparison({ message, config, runId, telemetryFo
         meetingDate = extractExplicitMeetingDate(latest?.meeting_date) || null;
       } catch {
         event("meeting_date", "finished", { status: "error" });
+        markLabStep(config, runId, "meeting_date", "finished", "error");
         return { status: "error", evidence: [] };
       }
       event("meeting_date", "finished", { status: meetingDate ? "found" : "not_found" });
+      markLabStep(config, runId, "meeting_date", "finished", meetingDate ? "found" : "not_found");
       if (!meetingDate) return { status: "not_found", evidence: [] };
     }
+    markLabStep(config, runId, "meeting_evidence", "started");
     const result = await meetingAgent({
       query: meetingDate ? (/[\u0590-\u05ff]/.test(message) ? `מה הוחלט בישיבה בתאריך ${meetingDate}?` : `What was decided in the meeting on ${meetingDate}?`) : message,
       dateFrom: meetingDate, dateTo: meetingDate, requireQuote: true,

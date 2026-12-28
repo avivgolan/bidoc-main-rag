@@ -414,9 +414,13 @@ export function registerLabIsBackTests(test) {
 
   test("lab date-scoped chat: blank meeting decisions preserve explicit decisions only in Lab", async () => {
     const answerDate = "2026-10-28";
+    const savedRunEvents = [];
     const message = "מה הוחלט בישיבה בתאריך 28.10.2026? ציין רק החלטות מפורשות שנמצאו במקור.";
     const route = (call) => {
       const url = new URL(call.url);
+      if (url.pathname === "/rest/v1/chat_messages_gf" && call.method === "PATCH") {
+        savedRunEvents.push({ origin: call.origin, events: call.body.run_events || [] });
+      }
       if (call.origin === MAIN_DB && url.pathname === "/rest/v1/email_attachments") {
         assert.equal(call.method, "GET");
         assert.equal(url.searchParams.get("project_id"), `eq.${LAB_PROJECT_ID}`);
@@ -443,6 +447,10 @@ export function registerLabIsBackTests(test) {
       assert.match(lab.body.answer, /נושא ללא כותרת/);
       assert.match(renderChatMarkdown(lab.body.answer), /href="https:\/\/documents\.example\/qa\/protocol\.pdf"/);
       assert.deepEqual(lab.body.sources.map((source) => source.url), ["https://documents.example/qa/protocol.pdf"]);
+      const plans = savedRunEvents.flatMap(({ events }) => events).filter((event) => event.step === "lab_operator" && event.message === "plan");
+      assert.equal(plans.length, 1);
+      assert.equal(plans[0].data.route, "semantic");
+      assert.equal(plans[0].data.steps[0].reason, "dated_protocol");
       assertLabOnly(calls, "date-scoped Lab chat");
       calls.length = 0;
       const project = await ask(projectHeaders());
@@ -451,6 +459,7 @@ export function registerLabIsBackTests(test) {
       assert.ok(!calls.some((call) => new URL(call.url).pathname === "/rest/v1/email_attachments"));
       assert.ok(calls.some((call) => call.origin === COMPANY_A && new URL(call.url).pathname === "/rest/v1/meetings"));
       assert.ok(calls.every((call) => call.origin !== MAIN_DB));
+      assert.ok(savedRunEvents.filter(({ origin }) => origin !== MAIN_DB).every(({ events }) => events.every((event) => event.step !== "lab_operator")));
     }, { overrideMain: true, route });
   });
 
@@ -527,6 +536,15 @@ export function registerLabIsBackTests(test) {
       assert.equal(run.statuses.meeting_evidence, "done");
       assert.ok(run.connections.includes("join_contracts"));
       assert.ok(run.comparison.main.started >= run.comparison.meeting.finished);
+      assert.equal(run.operator.route, "comparison");
+      const steps = Object.fromEntries(run.operator.steps.map((step) => [step.id, step]));
+      assert.equal(steps.contracts.reason, "contract_comparison");
+      assert.deepEqual(steps.meeting_evidence.after, ["meeting_date"]);
+      assert.deepEqual(steps.main_agent.after, ["meeting_evidence", "contracts"]);
+      assert.ok(steps.meeting_evidence.startMs >= steps.meeting_date.startMs + steps.meeting_date.durationMs);
+      assert.ok(run.operator.overlaps.some(({ steps: overlapping, durationMs }) =>
+        overlapping.includes("meeting_evidence") && overlapping.includes("contracts") && durationMs > 0));
+      for (const id of steps.main_agent.after) assert.ok(steps.main_agent.startMs >= steps[id].startMs + steps[id].durationMs);
       assertLabOnly(calls, "lab contracts chat");
     }, { overrideMain: true, route });
   });
