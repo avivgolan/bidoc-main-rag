@@ -45,7 +45,7 @@ export async function collectLabComparison({ message, config, runId, telemetryFo
     }
     const result = await meetingAgent({
       query: meetingDate ? (/[\u0590-\u05ff]/.test(message) ? `מה הוחלט בישיבה בתאריך ${meetingDate}?` : `What was decided in the meeting on ${meetingDate}?`) : message,
-      dateFrom: meetingDate, dateTo: meetingDate, requireQuote: true, allowUndocumentedDecisions: true,
+      dateFrom: meetingDate, dateTo: meetingDate, requireQuote: true,
       telemetry: telemetryFor("meeting_evidence"), configOverride: config
     });
     const evidence = (result.evidence || []).filter((item) => item.quote).sort((a, b) =>

@@ -4,6 +4,7 @@ import { contentSupabaseConfig } from "../supabase.js";
 import { requestProjectId, sameProjectId } from "../projectScope.js";
 import { hasCompanyDbConnection } from "../companyDb.js";
 import { LAB_PROJECT_ID } from "../labDataset.js";
+import { REQUEST_MODE_LAB } from "../requestMode.js";
 
 const DEFAULT_MEETINGS_RPC = "hybrid_match_meetings_documents";
 const DEFAULT_MEETINGS_TABLE = "meetings_documents";
@@ -1015,7 +1016,6 @@ export async function runMeetingEvidenceAgent({
   cacheContext = null,
   telemetry = null,
   configOverride = null,
-  allowUndocumentedDecisions = false,
   embeddingOverride = null,
   fetchImpl = globalThis.fetch
 }) {
@@ -1101,8 +1101,8 @@ export async function runMeetingEvidenceAgent({
         subagentCfg,
         projectId: semanticProjectScope.projectId,
         meetingDate: exactDecisionDate,
-        allowUndocumentedDecisions: allowUndocumentedDecisions && config.labChatComparison === true &&
-          config.requestMode === "lab" && semanticProjectScope.projectId === LAB_PROJECT_ID,
+        allowUndocumentedDecisions: config.requestMode === REQUEST_MODE_LAB && config.contentSource?.labDataset === true &&
+          semanticProjectScope.projectId === LAB_PROJECT_ID,
         fetchImpl
       });
     } catch (error) {

@@ -4148,7 +4148,7 @@ export function buildDeterministicDateScopedMeetingDecisionAnswer({
     data?.insufficient_evidence === true
   ) return null;
   const evidence = (Array.isArray(data.evidence) ? data.evidence : [])
-    .filter((item) => String(item?.decision || item?.quote || "").trim())
+    .filter((item) => item?.decision_explicit === false || String(item?.decision || item?.quote || "").trim())
     .slice(0, 25);
   if (!evidence.length || Number(data.record_count) !== evidence.length) return null;
 

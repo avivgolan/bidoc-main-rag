@@ -411,6 +411,39 @@ export function registerLabIsBackTests(test) {
     });
   });
 
+  test("lab date-scoped chat: blank meeting decisions preserve explicit decisions only in Lab", async () => {
+    const answerDate = "2026-10-28";
+    const message = "מה הוחלט בישיבה בתאריך 28.10.2026? ציין רק החלטות מפורשות שנמצאו במקור.";
+    const route = (call) => {
+      const url = new URL(call.url);
+      if (url.pathname !== "/rest/v1/meetings" || !url.searchParams.getAll("meeting_date").length) return null;
+      assert.equal(call.method, "GET");
+      const projectId = call.origin === MAIN_DB ? LAB_PROJECT_ID : PROJECT_A;
+      assert.equal(url.searchParams.get("project_id"), `eq.${projectId}`);
+      const base = { project_id: projectId, meeting_date: answerDate, attachment_id: "qa-protocol" };
+      return jsonResponse([
+        { ...base, id: 1, subject: "החלטת בדיקה", decisions_made: "אושרה הארכה בת שבעה ימים." },
+        { ...base, id: 2, subject: "סעיף פתוח", decisions_made: null },
+        { ...base, id: 3, subject: "", decisions_made: " " }
+      ], 200, { "content-range": "0-2/3" });
+    };
+    await withLab(async ({ handler, calls }) => {
+      const ask = (headers) => request(handler, { url: "/api/chat", headers, body: { message } });
+      const lab = await ask(labHeaders());
+      assert.equal(lab.status, 200);
+      assert.match(lab.body.answer, /אושרה הארכה בת שבעה ימים/);
+      assert.match(lab.body.answer, /ב-2 סעיפים לא תועדה החלטה מפורשת/);
+      assert.match(lab.body.answer, /נושא ללא כותרת/);
+      assertLabOnly(calls, "date-scoped Lab chat");
+      calls.length = 0;
+      const project = await ask(projectHeaders());
+      assert.equal(project.status, 200);
+      assert.doesNotMatch(project.body.answer, /אושרה הארכה/);
+      assert.ok(calls.some((call) => call.origin === COMPANY_A && new URL(call.url).pathname === "/rest/v1/meetings"));
+      assert.ok(calls.every((call) => call.origin !== MAIN_DB));
+    }, { overrideMain: true, route });
+  });
+
   test("lab contracts chat: only MAIN reads, true overlap and a join before Main", async () => {
     const question = "מה התאריך של הישיבה האחרונה בפרויקט ומה הוחלט בה לגבי עיכוב בלוח הזמנים? השווה את ההחלטה לסעיף הארכת משך הביצוע בחוזה.";
     let clauseReadFinished = false;
